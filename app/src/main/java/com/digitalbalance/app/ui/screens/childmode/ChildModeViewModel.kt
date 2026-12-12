@@ -7,9 +7,11 @@ import android.provider.Settings
 import android.text.TextUtils
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.digitalbalance.app.data.local.dao.NotificationDao
 import com.digitalbalance.app.data.local.entity.ProtectedAppEntity
 import com.digitalbalance.app.domain.repository.ChildSafetyRepository
 import com.digitalbalance.app.services.accessibility.AppProtectionAccessibilityService
+import com.digitalbalance.app.services.notifications.AlertCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -35,14 +37,17 @@ data class ChildModeUiState(
     val searchQuery: String = "",
     val selectedFilter: String = "ALL", // "ALL", "PROTECTED", "UNPROTECTED"
     val guardianPinSet: Boolean = false,
-    val protectedCount: Int = 0
+    val protectedCount: Int = 0,
+    val unreadNotificationsCount: Int = 0
 )
 
 @HiltViewModel
 class ChildModeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val childSafetyRepository: ChildSafetyRepository,
-    private val categoryProvider: AppCategoryProvider
+    private val categoryProvider: AppCategoryProvider,
+    private val notificationDao: NotificationDao,
+    private val alertCoordinator: AlertCoordinator
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChildModeUiState())
@@ -50,6 +55,11 @@ class ChildModeViewModel @Inject constructor(
 
     init {
         loadChildModeState()
+        viewModelScope.launch {
+            notificationDao.getUnreadCount().collect { count ->
+                _uiState.value = _uiState.value.copy(unreadNotificationsCount = count)
+            }
+        }
     }
 
     fun loadChildModeState() {
@@ -129,6 +139,15 @@ class ChildModeViewModel @Inject constructor(
     fun toggleChildMode(enabled: Boolean) {
         viewModelScope.launch {
             childSafetyRepository.toggleChildMode(enabled)
+            alertCoordinator.recordChildSafetyEvent(
+                title = if (enabled) "Child Safety Mode Enabled" else "Child Safety Mode Disabled",
+                message = if (enabled) {
+                    "Protected application interception and verification enforcement are now active."
+                } else {
+                    "Protected application restrictions are paused while Child Mode is turned off."
+                },
+                postSystemNotification = true
+            )
             loadChildModeState()
         }
     }

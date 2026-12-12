@@ -1,9 +1,12 @@
 package com.digitalbalance.app.ui.screens.settings
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,34 +21,48 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
+import com.digitalbalance.app.domain.model.EvaluationWindow
 import com.digitalbalance.app.ui.components.BottomNavBar
 import com.digitalbalance.app.ui.navigation.Screen
 import com.digitalbalance.app.ui.theme.RiskHighColor
 import com.digitalbalance.app.ui.theme.StitchAccentEmerald
+import com.digitalbalance.app.ui.theme.StitchAccentTeal
 import com.digitalbalance.app.ui.theme.StitchPrimaryIndigo
 import com.digitalbalance.app.ui.theme.TextMutedSecondary
 import com.digitalbalance.app.ui.theme.TextWhitePrimary
@@ -57,6 +74,23 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissionsAndSchedule()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissionsAndSchedule()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         bottomBar = { BottomNavBar(navController = navController) },
@@ -76,7 +110,7 @@ fun SettingsScreen(
                 color = TextWhitePrimary
             )
             Text(
-                text = "System preferences, permission statuses & account info",
+                text = "System preferences, alert schedule, permissions & account info",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMutedSecondary
             )
@@ -139,6 +173,113 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Intelligent Alerts & Daily Evaluation Schedule Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "Alerts",
+                                tint = StitchAccentTeal,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Intelligent Behavioral Alerts",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextWhitePrimary
+                                )
+                                Text(
+                                    text = "Morning, Afternoon & Evening WorkManager checks",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMutedSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = state.notificationsEnabled,
+                            onCheckedChange = { viewModel.setNotificationsEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = TextWhitePrimary,
+                                checkedTrackColor = StitchAccentTeal
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Daily Screen-Time Alert Goal: ${state.dailyGoalMinutes / 60}h ${state.dailyGoalMinutes % 60}m",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextWhitePrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(120, 180, 240, 300).forEach { goalMins ->
+                            val selected = state.dailyGoalMinutes == goalMins
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setDailyGoalMinutes(goalMins) },
+                                label = { Text("${goalMins / 60}h") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StitchPrimaryIndigo,
+                                    selectedLabelColor = TextWhitePrimary
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    ScheduleHourRow(
+                        label = "Morning Evaluation",
+                        hour = state.scheduleConfig.morningHour,
+                        minHour = 5,
+                        maxHour = 11,
+                        onAdjust = { viewModel.updateWindowHour(EvaluationWindow.MORNING, it) }
+                    )
+                    ScheduleHourRow(
+                        label = "Afternoon Evaluation",
+                        hour = state.scheduleConfig.afternoonHour,
+                        minHour = 12,
+                        maxHour = 17,
+                        onAdjust = { viewModel.updateWindowHour(EvaluationWindow.AFTERNOON, it) }
+                    )
+                    ScheduleHourRow(
+                        label = "Evening Evaluation",
+                        hour = state.scheduleConfig.eveningHour,
+                        minHour = 18,
+                        maxHour = 23,
+                        onAdjust = { viewModel.updateWindowHour(EvaluationWindow.EVENING, it) }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { navController.navigate(Screen.Notifications.route) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Open Alert & Notification History", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             // Permissions Status Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -165,7 +306,7 @@ fun SettingsScreen(
                         }
                     )
 
-                    Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
                     PermissionItemRow(
                         title = "Accessibility Service",
@@ -177,17 +318,35 @@ fun SettingsScreen(
                         }
                     )
 
-                    Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
                     PermissionItemRow(
                         title = "Camera Permission",
-                        description = "Required for CameraX adult face verification",
+                        description = "Required for CameraX adult verification",
                         isGranted = state.hasCameraPermission,
                         onClick = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = android.net.Uri.fromParts("package", context.packageName, null)
                             }
                             context.startActivity(intent)
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    PermissionItemRow(
+                        title = "Notification Permission",
+                        description = "Required on Android 13+ to display system wellbeing alerts",
+                        isGranted = state.hasNotificationPermission,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !state.hasNotificationPermission) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                context.startActivity(intent)
+                            }
                         }
                     )
                 }
@@ -224,13 +383,60 @@ fun SettingsScreen(
                     Text(
                         text = "Final-Year BE Engineering Project\nVersion 1.0.0 (Build 2026)\n" +
                                 "• Explainable Rule-Based Behavioral Scoring Engine\n" +
-                                "• CameraX + ML Kit Transient Adult Face Verification\n" +
-                                "• AccessibilityService Single-Launch Package Lock\n" +
+                                "• CameraX + ML Kit Liveness & On-Device Age-Band Verification\n" +
+                                "• AccessibilityService Single-Session Package Lock\n" +
                                 "• Native PDF Report Generator + MediaStore FileProvider",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMutedSecondary
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleHourRow(
+    label: String,
+    hour: Int,
+    minHour: Int,
+    maxHour: Int,
+    onAdjust: (Int) -> Unit
+) {
+    val displayTime = String.format("%02d:00", hour)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextWhitePrimary
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { if (hour > minHour) onAdjust(hour - 1) },
+                enabled = hour > minHour,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(imageVector = Icons.Default.Remove, contentDescription = "Decrease hour", tint = TextWhitePrimary)
+            }
+            Text(
+                text = displayTime,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = StitchAccentTeal,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+            IconButton(
+                onClick = { if (hour < maxHour) onAdjust(hour + 1) },
+                enabled = hour < maxHour,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(imageVector = Icons.Default.Add, contentDescription = "Increase hour", tint = TextWhitePrimary)
             }
         }
     }

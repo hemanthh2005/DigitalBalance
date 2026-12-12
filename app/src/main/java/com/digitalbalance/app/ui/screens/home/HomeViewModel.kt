@@ -5,11 +5,14 @@ import android.content.Context
 import android.os.Process
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.digitalbalance.app.data.local.dao.NotificationDao
 import com.digitalbalance.app.data.local.entity.AppUsageEntity
 import com.digitalbalance.app.data.local.entity.RecommendationEntity
+import com.digitalbalance.app.domain.model.EvaluationWindow
 import com.digitalbalance.app.domain.model.RiskAssessmentResult
 import com.digitalbalance.app.domain.repository.ChildSafetyRepository
 import com.digitalbalance.app.domain.repository.UsageRepository
+import com.digitalbalance.app.services.notifications.AlertCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,14 +43,17 @@ data class HomeUiState(
     val riskResult: RiskAssessmentResult? = null,
     val recommendations: List<RecommendationEntity> = emptyList(),
     val isChildModeActive: Boolean = false,
-    val protectedAppsCount: Int = 0
+    val protectedAppsCount: Int = 0,
+    val unreadNotificationsCount: Int = 0
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val usageRepository: UsageRepository,
-    private val childSafetyRepository: ChildSafetyRepository
+    private val childSafetyRepository: ChildSafetyRepository,
+    private val notificationDao: NotificationDao,
+    private val alertCoordinator: AlertCoordinator
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -56,6 +62,11 @@ class HomeViewModel @Inject constructor(
     private var past7DaysData: Map<String, List<AppUsageEntity>> = emptyMap()
 
     init {
+        viewModelScope.launch {
+            notificationDao.getUnreadCount().collect { count ->
+                _uiState.value = _uiState.value.copy(unreadNotificationsCount = count)
+            }
+        }
         checkPermissionAndLoadData()
     }
 
@@ -135,6 +146,11 @@ class HomeViewModel @Inject constructor(
                     totalSessionsCount = totalSessions,
                     avgPickupDurationMs = avgPickupMs,
                     riskResult = risk
+                )
+
+                alertCoordinator.evaluateAndNotify(
+                    window = EvaluationWindow.ON_APP_REFRESH,
+                    refreshUsageFirst = false
                 )
             }
 

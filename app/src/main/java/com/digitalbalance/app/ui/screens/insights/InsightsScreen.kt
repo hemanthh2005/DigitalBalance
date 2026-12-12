@@ -21,11 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -43,10 +46,12 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.digitalbalance.app.data.local.entity.AppUsageEntity
+import com.digitalbalance.app.data.local.entity.RecommendationEntity
 import com.digitalbalance.app.domain.model.RiskAssessmentResult
 import com.digitalbalance.app.ui.components.BottomNavBar
 import com.digitalbalance.app.ui.components.RiskBadge
 import com.digitalbalance.app.ui.theme.RiskHighColor
+import com.digitalbalance.app.ui.theme.RiskModerateColor
 import com.digitalbalance.app.ui.theme.StitchAccentEmerald
 import com.digitalbalance.app.ui.theme.StitchAccentTeal
 import com.digitalbalance.app.ui.theme.StitchPrimaryIndigo
@@ -71,17 +76,52 @@ fun InsightsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            Text(
-                text = "Behavioral Analytics & Risk Insights",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = TextWhitePrimary
-            )
-            Text(
-                text = "Explainable indicators computed from smartphone usage",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextMutedSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Behavioral Analytics & Risk Insights",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhitePrimary
+                    )
+                    Text(
+                        text = "Explainable rule-based indicators & healthy recommendations",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMutedSecondary
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.refreshInsights() },
+                    enabled = !state.isRefreshing
+                ) {
+                    if (state.isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = StitchAccentTeal,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh Insights",
+                            tint = StitchAccentTeal
+                        )
+                    }
+                }
+            }
+
+            state.errorMessage?.let { errorMsg ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = errorMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RiskHighColor
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -213,6 +253,11 @@ fun InsightsScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
                 }
+
+                // Healthy Usage Recommendations Card (Rule-based from actual telemetry)
+                HealthyRecommendationsCard(recommendations = state.recommendations)
+
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Tracked Applications List Breakdown
                 Card(
@@ -494,6 +539,121 @@ fun IndicatorRow(
             style = MaterialTheme.typography.labelMedium,
             color = TextMutedSecondary
         )
+    }
+}
+
+@Composable
+fun HealthyRecommendationsCard(recommendations: List<RecommendationEntity>) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Lightbulb,
+                    contentDescription = "Recommendations",
+                    tint = StitchAccentTeal,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Healthy Usage Recommendations",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhitePrimary
+                    )
+                    Text(
+                        text = "Rule-based guidance generated from observed usage patterns",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMutedSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (recommendations.isEmpty()) {
+                Text(
+                    text = "No recommendations available yet. Usage statistics are evaluated automatically once daily activity is recorded.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMutedSecondary
+                )
+            } else {
+                recommendations.take(6).forEachIndexed { index, rec ->
+                    val priorityColor = when (rec.priority) {
+                        "HIGH" -> RiskHighColor
+                        "MEDIUM" -> RiskModerateColor
+                        else -> StitchAccentEmerald
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = rec.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextWhitePrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(priorityColor.copy(alpha = 0.18f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = rec.priority,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = priorityColor
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = rec.explanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextWhitePrimary
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = rec.reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StitchAccentTeal
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = "Suggested Action: ${rec.suggestedAction}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMutedSecondary
+                        )
+                    }
+                    if (index < minOf(recommendations.size, 6) - 1) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

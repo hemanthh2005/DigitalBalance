@@ -68,6 +68,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.digitalbalance.app.ui.components.BottomNavBar
+import com.digitalbalance.app.ui.navigation.Screen
 import com.digitalbalance.app.ui.theme.DarkNavySurface
 import com.digitalbalance.app.ui.theme.StitchAccentEmerald
 import com.digitalbalance.app.ui.theme.StitchAccentTeal
@@ -155,8 +156,23 @@ fun ChildModeScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { }) {
-                        Icon(imageVector = Icons.Default.Notifications, contentDescription = "Alerts", tint = TextWhitePrimary)
+                    IconButton(onClick = { navController.navigate(Screen.Notifications.route) }) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "Alerts",
+                                tint = if (state.unreadNotificationsCount > 0) StitchAccentTeal else TextWhitePrimary
+                            )
+                            if (state.unreadNotificationsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF4444))
+                                )
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier

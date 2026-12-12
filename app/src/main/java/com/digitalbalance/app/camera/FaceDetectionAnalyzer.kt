@@ -85,21 +85,20 @@ class FaceDetectionAnalyzer(
                 val leftEyeOpenProb = face.leftEyeOpenProbability ?: -1f
                 val rightEyeOpenProb = face.rightEyeOpenProbability ?: -1f
 
-                // Transient presence check: Face detected and eyes open
-                val isEyesOpen = (leftEyeOpenProb > 0.4f || leftEyeOpenProb == -1f) &&
-                                 (rightEyeOpenProb > 0.4f || rightEyeOpenProb == -1f)
+                // Fail closed if eye classification is unavailable (-1f)
+                val isEyesOpen = leftEyeOpenProb > 0.4f && rightEyeOpenProb > 0.4f
 
                 if (isEyesOpen) {
                     callback.onFaceDetected(
                         faces = faces,
                         isValidAdultPresence = true,
-                        message = "Adult presence verified! Proceed to Guardian authentication."
+                        message = "Face presence detected. Proceed to Guardian authentication."
                     )
                 } else {
                     callback.onFaceDetected(
                         faces = faces,
                         isValidAdultPresence = false,
-                        message = "Face detected, but eyes appear closed. Please look at the camera."
+                        message = "Verification uncertain: open eyes not clearly detected."
                     )
                 }
             }

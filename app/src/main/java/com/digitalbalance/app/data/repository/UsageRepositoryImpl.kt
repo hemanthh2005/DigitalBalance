@@ -8,9 +8,11 @@ import com.digitalbalance.app.data.local.dao.AppUsageDao
 import com.digitalbalance.app.data.local.dao.RecommendationDao
 import com.digitalbalance.app.data.local.dao.ReportDao
 import com.digitalbalance.app.data.local.dao.SessionDao
+import com.digitalbalance.app.data.local.dao.SettingsDao
 import com.digitalbalance.app.data.local.entity.AppUsageEntity
 import com.digitalbalance.app.data.local.entity.RecommendationEntity
 import com.digitalbalance.app.data.local.entity.ReportEntity
+import com.digitalbalance.app.domain.model.BehavioralAlertEvaluator
 import com.digitalbalance.app.domain.model.BehavioralRiskEngine
 import com.digitalbalance.app.domain.model.RecommendationEngine
 import com.digitalbalance.app.domain.model.RiskAssessmentResult
@@ -37,6 +39,7 @@ class UsageRepositoryImpl @Inject constructor(
     private val sessionDao: SessionDao,
     private val recommendationDao: RecommendationDao,
     private val reportDao: ReportDao,
+    private val settingsDao: SettingsDao,
     private val aggregator: DailyUsageAggregator,
     private val categoryProvider: AppCategoryProvider
 ) : UsageRepository {
@@ -269,12 +272,22 @@ class UsageRepositoryImpl @Inject constructor(
             }
         }
 
-        // Calculate risk & generate recommendations for today
+        // Calculate risk & generate deduplicated recommendations for today
         val todayStr = sdfDate.format(Date())
         val todayList = resultMap[todayStr] ?: emptyList()
         val riskResult = BehavioralRiskEngine.calculateRiskScore(todayList)
-        val recommendations = RecommendationEngine.generateRecommendations(riskResult)
-        recommendationDao.insertRecommendations(recommendations)
+        val dailyGoalMinutes = settingsDao.getSettingsSync()?.dailyGoalMinutes ?: RecommendationEngine.DEFAULT_DAILY_GOAL_MINUTES
+        val generatedRecs = RecommendationEngine.generateRecommendations(
+            riskResult = riskResult,
+            dailyGoalMinutes = dailyGoalMinutes,
+            nowMs = endNowMs
+        )
+        val todayMidnight = BehavioralAlertEvaluator.getLocalMidnightMs(endNowMs, timeZone)
+        val existingTodayRecs = recommendationDao.getRecommendationsSinceSync(todayMidnight)
+        val reconciled = RecommendationEngine.reconcileForToday(generatedRecs, existingTodayRecs)
+        if (reconciled.isNotEmpty()) {
+            recommendationDao.insertRecommendations(reconciled)
+        }
         generateDailyReport(todayStr)
 
         return@withContext resultMap

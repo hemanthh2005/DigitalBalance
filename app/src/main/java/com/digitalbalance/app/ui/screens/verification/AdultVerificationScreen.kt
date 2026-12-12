@@ -10,14 +10,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavController
+import com.digitalbalance.app.ui.screens.childmode.RestrictionOverlayActivity
 
 @Composable
 fun AdultVerificationScreen(navController: NavController) {
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
-        val intent = Intent(context, AdultVerificationActivity::class.java).apply {
-            putExtra("TARGET_PACKAGE_NAME", "Sample Social Media App")
+        val intent = Intent(context, RestrictionOverlayActivity::class.java).apply {
+            putExtra("BLOCKED_PACKAGE_NAME", "com.google.android.youtube")
         }
         context.startActivity(intent)
         navController.popBackStack()

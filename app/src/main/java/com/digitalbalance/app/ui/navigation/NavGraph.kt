@@ -9,6 +9,7 @@ import com.digitalbalance.app.ui.screens.auth.SignUpScreen
 import com.digitalbalance.app.ui.screens.childmode.ChildModeScreen
 import com.digitalbalance.app.ui.screens.home.HomeScreen
 import com.digitalbalance.app.ui.screens.insights.InsightsScreen
+import com.digitalbalance.app.ui.screens.notifications.NotificationsScreen
 import com.digitalbalance.app.ui.screens.reports.ReportsScreen
 import com.digitalbalance.app.ui.screens.settings.SettingsScreen
 import com.digitalbalance.app.ui.screens.verification.AdultVerificationScreen
@@ -45,6 +46,9 @@ fun DigitalBalanceNavGraph(
         }
         composable(Screen.AdultVerification.route) {
             AdultVerificationScreen(navController = navController)
+        }
+        composable(Screen.Notifications.route) {
+            NotificationsScreen(navController = navController)
         }
     }
 }

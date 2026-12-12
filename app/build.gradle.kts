@@ -45,6 +45,9 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"
     }
+    androidResources {
+        noCompress += "tflite"
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -83,6 +86,9 @@ dependencies {
 
     // ML Kit Face Detection
     implementation(libs.play.services.mlkit.face.detection)
+
+    // TensorFlow Lite (On-device age-band estimation)
+    implementation(libs.tensorflow.lite)
 
     // Firebase
     implementation(platform(libs.firebase.bom))

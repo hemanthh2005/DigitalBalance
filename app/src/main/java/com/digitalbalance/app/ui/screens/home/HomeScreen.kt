@@ -167,13 +167,24 @@ fun HomeScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = { }) {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsNone,
-                            contentDescription = "Notifications",
-                            tint = TextMutedSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    IconButton(onClick = { navController.navigate(Screen.Notifications.route) }) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsNone,
+                                contentDescription = "Notifications",
+                                tint = if (state.unreadNotificationsCount > 0) StitchCyanTeal else TextMutedSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (state.unreadNotificationsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF4444))
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     Box(

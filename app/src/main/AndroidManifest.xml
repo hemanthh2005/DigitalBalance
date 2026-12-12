@@ -57,17 +57,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Restriction Lock Overlay Activity -->
+        <!-- Restriction Lock Overlay & Unified Verification Activity -->
         <activity
             android:name=".ui.screens.childmode.RestrictionOverlayActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleInstance"
-            android:theme="@style/Theme.DigitalBalance" />
-
-        <!-- Adult Verification & Guardian PIN Activity -->
-        <activity
-            android:name=".ui.screens.verification.AdultVerificationActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleInstance"
@@ -89,12 +81,26 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Boot Receiver for scheduled monitoring maintenance -->
+        <!-- Disable default WorkManagerInitializer so HiltWorkerFactory is used via DigitalBalanceApp -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
+        <!-- Boot, Timezone, and Time Change Receiver for scheduled monitoring evaluation -->
         <receiver
             android:name=".services.boot.BootCompletedReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
 

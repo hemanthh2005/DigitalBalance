@@ -12,6 +12,9 @@ interface RecommendationDao {
     @Query("SELECT * FROM recommendations ORDER BY timestamp DESC")
     fun getAllRecommendations(): Flow<List<RecommendationEntity>>
 
+    @Query("SELECT * FROM recommendations WHERE timestamp >= :sinceMs ORDER BY timestamp DESC")
+    suspend fun getRecommendationsSinceSync(sinceMs: Long): List<RecommendationEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRecommendations(recommendations: List<RecommendationEntity>)
 

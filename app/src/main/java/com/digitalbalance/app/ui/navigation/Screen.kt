@@ -18,6 +18,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object Settings : Screen("settings", "Settings", Icons.Default.Settings)
     object ManageProtectedApps : Screen("manage_protected_apps", "Protected Apps")
     object AdultVerification : Screen("adult_verification", "Adult Verification")
+    object Notifications : Screen("notifications", "Alerts & Notifications")
 }
 
 val bottomNavScreens = listOf(

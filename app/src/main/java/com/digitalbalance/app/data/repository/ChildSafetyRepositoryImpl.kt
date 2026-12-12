@@ -36,21 +36,22 @@ class ChildSafetyRepositoryImpl @Inject constructor(
     }
 
     override suspend fun setGuardianPin(pin: String): Boolean = withContext(Dispatchers.IO) {
-        if (pin.length < 4) return@withContext false
-        val pinHash = hashPin(pin)
+        if (pin.length < 4 || !pin.all { it.isDigit() }) return@withContext false
+        val pinHash = createSaltedPinHash(pin)
         val currentSettings = settingsDao.getSettingsSync() ?: SettingsEntity()
         settingsDao.updateSettings(currentSettings.copy(guardianPinHash = pinHash))
         return@withContext true
     }
 
     override suspend fun verifyGuardianPin(pin: String): Boolean = withContext(Dispatchers.IO) {
+        if (pin.length < 4 || !pin.all { it.isDigit() }) return@withContext false
         val currentSettings = settingsDao.getSettingsSync()
         val storedHash = currentSettings?.guardianPinHash ?: ""
+        // Fail closed when no Guardian PIN has been configured
         if (storedHash.isBlank()) {
-            // Default pin for initial demo if unset is "1234"
-            return@withContext pin == "1234" || hashPin(pin) == hashPin("1234")
+            return@withContext false
         }
-        return@withContext hashPin(pin) == storedHash
+        return@withContext verifyPinHash(pin, storedHash)
     }
 
     override suspend fun addProtectedApp(packageName: String, appName: String, limitMinutes: Int) = withContext(Dispatchers.IO) {
@@ -76,16 +77,43 @@ class ChildSafetyRepositoryImpl @Inject constructor(
         return@withContext app?.isProtected == true
     }
 
-    private fun hashPin(pin: String): String {
+    private fun createSaltedPinHash(pin: String): String {
+        val salt = ByteArray(16)
+        java.security.SecureRandom().nextBytes(salt)
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hashHex = pbkdf2Hash(pin, salt)
+        return "$saltHex:$hashHex"
+    }
+
+    private fun verifyPinHash(pin: String, storedHash: String): Boolean {
+        return if (storedHash.contains(":")) {
+            val parts = storedHash.split(":", limit = 2)
+            if (parts.size != 2) return false
+            val salt = hexToBytes(parts[0]) ?: return false
+            val computed = pbkdf2Hash(pin, salt, 65536)
+            MessageDigest.isEqual(computed.toByteArray(), parts[1].toByteArray())
+        } else {
+            // Backward compatibility for previously saved PIN hashes using legacy salt
+            val legacy = pbkdf2Hash(pin, "DigitalBalanceGuardianSalt2026".toByteArray(), 10000)
+            MessageDigest.isEqual(legacy.toByteArray(), storedHash.toByteArray())
+        }
+    }
+
+    private fun pbkdf2Hash(pin: String, salt: ByteArray, iterations: Int = 65536): String {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val hash = factory.generateSecret(spec).encoded
+        return hash.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
         return try {
-            val salt = "DigitalBalanceGuardianSalt2026".toByteArray()
-            val spec = PBEKeySpec(pin.toCharArray(), salt, 10000, 256)
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            val hash = factory.generateSecret(spec).encoded
-            hash.joinToString("") { "%02x".format(it) }
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
         } catch (_: Exception) {
-            val bytes = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
-            bytes.joinToString("") { "%02x".format(it) }
+            null
         }
     }
 }
