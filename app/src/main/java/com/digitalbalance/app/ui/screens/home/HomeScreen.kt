@@ -232,6 +232,25 @@ fun HomeScreen(
                 }
             } else {
                 // 2. TODAY'S WELLBEING SCORE HERO CARD
+                val riskLevel = state.riskResult?.riskLevel ?: com.digitalbalance.app.domain.model.RiskLevel.LOW
+                val (riskPillBg, riskPillFg, scoreSummaryText) = when (riskLevel) {
+                    com.digitalbalance.app.domain.model.RiskLevel.LOW -> Triple(
+                        StitchPillBg,
+                        StitchCyanTeal,
+                        "Your usage is currently within a balanced daily equilibrium range."
+                    )
+                    com.digitalbalance.app.domain.model.RiskLevel.MODERATE -> Triple(
+                        com.digitalbalance.app.ui.theme.RiskModerateColor.copy(alpha = 0.2f),
+                        com.digitalbalance.app.ui.theme.RiskModerateColor,
+                        "Elevated social/video share or pickup frequency detected today."
+                    )
+                    com.digitalbalance.app.domain.model.RiskLevel.HIGH -> Triple(
+                        com.digitalbalance.app.ui.theme.RiskHighColor.copy(alpha = 0.2f),
+                        com.digitalbalance.app.ui.theme.RiskHighColor,
+                        "High screen-time or session intensity detected; consider taking breaks."
+                    )
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -244,7 +263,10 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Speed,
                                     contentDescription = null,
@@ -254,29 +276,34 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "TODAY'S WELLBEING SCORE",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = StitchCyanTeal
+                                    color = StitchCyanTeal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(StitchPillBg)
+                                    .background(riskPillBg)
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                val riskText = state.riskResult?.riskLevel?.name ?: "LOW"
+                                val riskText = riskLevel.name
                                 Text(
                                     text = "• $riskText RISK",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = StitchCyanTeal
+                                    color = riskPillFg,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
 
                         Text(
-                            text = "Algorithmic risk coefficient",
+                            text = "Rule-based behavioral coefficient",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = TextMutedSecondary,
                             modifier = Modifier.padding(start = 22.dp)
@@ -289,7 +316,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Circular Score Indicator
-                            val score = state.riskResult?.score ?: 82
+                            val score = state.riskResult?.score ?: 100
                             Box(
                                 modifier = Modifier.size(86.dp),
                                 contentAlignment = Alignment.Center
@@ -303,7 +330,7 @@ fun HomeScreen(
                                         style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
                                     )
                                     drawArc(
-                                        color = StitchCyanTeal,
+                                        color = riskPillFg,
                                         startAngle = -90f,
                                         sweepAngle = (score.toFloat() / 100f) * 360f,
                                         useCenter = false,
@@ -329,7 +356,7 @@ fun HomeScreen(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Your usage is currently within a healthy usage equilibrium range.",
+                                    text = scoreSummaryText,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                     color = Color(0xFFE2E8F0)
                                 )
@@ -345,7 +372,9 @@ fun HomeScreen(
                                     Text(
                                         text = "Transparent rule-based scoring engine",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = TextMutedSecondary
+                                        color = TextMutedSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -389,7 +418,8 @@ fun HomeScreen(
                                         text = "SCREEN TIME",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = StitchCyanTeal
+                                        color = StitchCyanTeal,
+                                        maxLines = 1
                                     )
                                 }
                                 Icon(
@@ -406,7 +436,8 @@ fun HomeScreen(
                                 text = "${hours}h ${mins}m",
                                 style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = TextWhitePrimary
+                                color = TextWhitePrimary,
+                                maxLines = 1
                             )
 
                             Spacer(modifier = Modifier.height(2.dp))
@@ -414,7 +445,9 @@ fun HomeScreen(
                             Text(
                                 text = state.vsYesterdayText,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = StitchCyanTeal
+                                color = StitchCyanTeal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -423,7 +456,7 @@ fun HomeScreen(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val maxMs = (state.weeklySummaries.maxOfOrNull { it.totalScreenTimeMs } ?: 1L).coerceAtLeast(1L)
 
-                                // 1. Bars Row (Fixed height container so labels never affect bar baseline)
+                                // 1. Bars Row
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -452,16 +485,16 @@ fun HomeScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(3.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
 
-                                // 2. Labels Row (Strictly single line, non-wrapping, perfectly aligned)
+                                // 2. Labels Row (compact unclipped labels: "Tod" / 3-char weekday fit cleanly on all widths)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
                                     state.weeklySummaries.forEach { summary ->
                                         val isSelected = summary.dateStr == state.selectedDateStr
-                                        val labelText = if (summary.isToday) "Today" else summary.dayLabel.take(3)
+                                        val labelText = if (summary.isToday) "Tod" else summary.dayLabel.take(3)
 
                                         Box(
                                             modifier = Modifier
@@ -472,13 +505,12 @@ fun HomeScreen(
                                             Text(
                                                 text = labelText,
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 7.5.sp,
+                                                    fontSize = 8.sp,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                                 ),
                                                 color = if (isSelected) StitchCyanTeal else TextMutedSecondary,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                overflow = TextOverflow.Clip,
                                                 textAlign = TextAlign.Center
                                             )
                                         }
@@ -518,7 +550,8 @@ fun HomeScreen(
                                         text = "SESSIONS",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = StitchCyanTeal
+                                        color = StitchCyanTeal,
+                                        maxLines = 1
                                     )
                                 }
                                 Icon(
@@ -535,7 +568,8 @@ fun HomeScreen(
                                 text = "$totalSessions",
                                 style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = TextWhitePrimary
+                                color = TextWhitePrimary,
+                                maxLines = 1
                             )
 
                             Spacer(modifier = Modifier.height(2.dp))
@@ -543,7 +577,9 @@ fun HomeScreen(
                             Text(
                                 text = "Interactions recorded",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = TextMutedSecondary
+                                color = TextMutedSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
 
                             Spacer(modifier = Modifier.height(8.dp))
@@ -566,7 +602,9 @@ fun HomeScreen(
                                         text = "${avgMins}m ${avgSecs}s / pickup",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = TextWhitePrimary
+                                        color = TextWhitePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -577,6 +615,26 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 4. DIAGNOSTIC INSIGHT CARD
+                val (insightBadgeLabel, insightCopy, insightIconTint) = when (riskLevel) {
+                    com.digitalbalance.app.domain.model.RiskLevel.LOW -> Triple(
+                        "Balanced",
+                        "Balanced Usage Pattern — Daily screen time and pickup frequency are within healthy targets.",
+                        StitchCyanTeal
+                    )
+                    com.digitalbalance.app.domain.model.RiskLevel.MODERATE -> Triple(
+                        "Watchful",
+                        state.riskResult?.reasons?.firstOrNull()
+                            ?: "Moderate Usage Pattern — Monitor high-engagement apps and space out evening sessions.",
+                        com.digitalbalance.app.ui.theme.RiskModerateColor
+                    )
+                    com.digitalbalance.app.domain.model.RiskLevel.HIGH -> Triple(
+                        "Attention",
+                        state.riskResult?.reasons?.firstOrNull()
+                            ?: "Elevated Usage Risk — Extended screen time or frequent opens detected today.",
+                        com.digitalbalance.app.ui.theme.RiskHighColor
+                    )
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -596,9 +654,11 @@ fun HomeScreen(
                                 color = StitchCyanTeal
                             )
                             Text(
-                                text = "Optimal",
+                                text = insightBadgeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = TextMutedSecondary
+                                fontWeight = FontWeight.SemiBold,
+                                color = insightIconTint,
+                                maxLines = 1
                             )
                         }
 
@@ -609,19 +669,19 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF162E35)),
+                                    .background(insightIconTint.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Eco,
                                     contentDescription = null,
-                                    tint = StitchCyanTeal,
+                                    tint = insightIconTint,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Healthy Usage Pattern — Screen time is within target limits. Keep spaced intervals during evening sessions.",
+                                text = insightCopy,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                 color = Color(0xFFE2E8F0)
                             )
@@ -644,7 +704,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Top Applications",
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
@@ -657,11 +717,14 @@ fun HomeScreen(
                                     color = TextMutedSecondary
                                 )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "LIVE RANKING",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = StitchCyanTeal
+                                color = StitchCyanTeal,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -687,7 +750,10 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(40.dp)
@@ -702,32 +768,38 @@ fun HomeScreen(
                                                 )
                                             }
                                             Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = usage.appName,
                                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                                                     fontWeight = FontWeight.Bold,
-                                                    color = TextWhitePrimary
+                                                    color = TextWhitePrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = usage.category,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                                    color = TextMutedSecondary
+                                                    color = TextMutedSecondary,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
                                                 text = "${appMins}m",
                                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                                                 fontWeight = FontWeight.Bold,
-                                                color = TextWhitePrimary
+                                                color = TextWhitePrimary,
+                                                maxLines = 1
                                             )
                                             Text(
                                                 text = "$sharePct% share",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                                 fontWeight = FontWeight.Bold,
-                                                color = StitchCyanTeal
+                                                color = StitchCyanTeal,
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -763,13 +835,15 @@ fun HomeScreen(
                                     text = "MORE DETAILS",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = StitchCyanTeal
+                                    color = StitchCyanTeal,
+                                    maxLines = 1
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = "View full usage breakdown",
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                        color = TextMutedSecondary
+                                        color = TextMutedSecondary,
+                                        maxLines = 1
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
@@ -787,6 +861,25 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 6. CHILD SAFETY CARD
+                val (csStatusLabel, csBadgeBg, csBadgeFg) = when {
+                    !state.isChildModeActive -> Triple("INACTIVE", StitchInnerSurface, TextMutedSecondary)
+                    !state.isAccessibilityEnabled -> Triple(
+                        "SETUP",
+                        com.digitalbalance.app.ui.theme.RiskModerateColor.copy(alpha = 0.2f),
+                        com.digitalbalance.app.ui.theme.RiskModerateColor
+                    )
+                    else -> Triple("ACTIVE", StitchPillBg, StitchCyanTeal)
+                }
+
+                val csSubtitle = when {
+                    !state.isChildModeActive -> "${state.protectedAppsCount} apps configured (Child Mode off)"
+                    !state.isAccessibilityEnabled -> "Accessibility Service permission needed"
+                    state.protectedAppsCount == 0 -> "No protected apps selected yet"
+                    state.protectedAppNamesSummary.isNotBlank() ->
+                        "${state.protectedAppsCount} protected (${state.protectedAppNamesSummary})"
+                    else -> "${state.protectedAppsCount} apps protected"
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -796,7 +889,7 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -819,34 +912,39 @@ fun HomeScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "Child Safety ...",
+                                        text = "Child Safety",
                                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = TextWhitePrimary
+                                        color = TextWhitePrimary,
+                                        maxLines = 1
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(StitchPillBg)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .background(csBadgeBg)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = "ACTIVE",
+                                            text = csStatusLabel,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                             fontWeight = FontWeight.Bold,
-                                            color = StitchCyanTeal
+                                            color = csBadgeFg,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "${state.protectedAppsCount} Applications Protected (Instagr...",
+                                    text = csSubtitle,
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                    color = TextMutedSecondary
+                                    color = TextMutedSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -860,12 +958,18 @@ fun HomeScreen(
                                 contentColor = StitchDarkBackground
                             ),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(36.dp)
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 12.dp,
+                                vertical = 6.dp
+                            ),
+                            modifier = Modifier.height(34.dp)
                         ) {
                             Text(
                                 text = "Manage",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.digitalbalance.app.data.local.entity.AppUsageEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -23,6 +24,17 @@ interface AppUsageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateUsage(usageList: List<AppUsageEntity>)
+
+    @Query("DELETE FROM app_usage WHERE date = :date")
+    suspend fun deleteUsageForDate(date: String)
+
+    @Transaction
+    suspend fun replaceUsageForDate(date: String, usageList: List<AppUsageEntity>) {
+        deleteUsageForDate(date)
+        if (usageList.isNotEmpty()) {
+            insertOrUpdateUsage(usageList)
+        }
+    }
 
     @Query("UPDATE app_usage SET isSyncPending = 0 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)

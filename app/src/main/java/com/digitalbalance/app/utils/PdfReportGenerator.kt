@@ -62,7 +62,7 @@ object PdfReportGenerator {
         // Document Title Header
         canvas.drawText("DIGITALBALANCE", 40f, y, titlePaint)
         y += 20f
-        canvas.drawText("Digital Wellbeing & Child Safety Academic Report", 40f, y, paint)
+        canvas.drawText("Digital Wellbeing & Child Safety Report", 40f, y, paint)
         y += 25f
 
         // Divider Line
@@ -146,10 +146,10 @@ object PdfReportGenerator {
             y += 25f
         }
 
-        // Academic Footer Disclaimer
+        // Disclaimer
         canvas.drawLine(40f, 800f, 555f, 800f, linePaint)
         paint.textSize = 9f
-        canvas.drawText("Academic Disclaimer: Behavioral digital-wellbeing risk estimation based on rule-based usage scoring. Not a clinical diagnosis.", 40f, 815f, paint)
+        canvas.drawText("Wellbeing Disclaimer: Behavioral digital-wellbeing risk estimation based on rule-based usage scoring. Not a clinical diagnosis.", 40f, 815f, paint)
 
         pdfDocument.finishPage(page)
 

@@ -3,6 +3,8 @@ package com.digitalbalance.app.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.Image
+import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -30,23 +32,30 @@ interface UnifiedVerificationListener {
 
 /**
  * Headless 3-stage verification pipeline:
- * 1. Face Detection (ML Kit Accurate + Landmarks + Eye Classification)
- * 2. Active + Temporal Liveness Assessment (LivenessAssessor)
+ * 1. Fast ML Kit Face Detection (Tracking + Landmarks + Eye Classification)
+ * 2. Passive + Temporal Liveness Assessment (LivenessAssessor)
  * 3. Conservative Multi-Frame Adult/Child Age-Band Estimation (TfliteAgeEstimator + AgeBandClassifier)
  *
- * Processes frames internally without exposing any visible camera preview.
- * Always closes every ImageProxy and immediately recycles temporary RAM Bitmaps.
+ * Collects live age-band samples concurrently with temporal liveness frames after single-face validation
+ * so genuine adults unlock quickly without multi-step blinking/head-turn prompts, while never unlocking
+ * unless BOTH liveness AND conservative adult age classification pass.
  */
 class UnifiedVerificationAnalyzer(
     context: Context,
     private val listener: UnifiedVerificationListener
 ) : ImageAnalysis.Analyzer {
 
+    companion object {
+        private const val TAG = "VERIFICATION_PERF"
+        private const val FRAME_INTERVAL_MS = 110L
+    }
+
     private val detectorOptions = FaceDetectorOptions.Builder()
-        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
         .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
         .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-        .setMinFaceSize(0.25f)
+        .setMinFaceSize(0.22f)
+        .enableTracking()
         .build()
 
     private val faceDetector: FaceDetector = FaceDetection.getClient(detectorOptions)
@@ -61,21 +70,33 @@ class UnifiedVerificationAnalyzer(
     private var livenessPassed = false
 
     private var lastProcessedMs = 0L
-    private val frameIntervalMs = 200L // ~5 FPS analysis for responsive blink capture
+    private var verificationStartedElapsedMs = 0L
+    private var firstFaceDetectedElapsedMs = 0L
+    private var livenessPassedElapsedMs = 0L
+    private var totalFaceDetectMs = 0L
+    private var faceDetectCount = 0
+    private var totalAgeInferMs = 0L
+    private var ageInferCount = 0
 
     fun reset() {
         isTerminalState = false
         livenessPassed = false
         lastProcessedMs = 0L
+        verificationStartedElapsedMs = SystemClock.elapsedRealtime()
+        firstFaceDetectedElapsedMs = 0L
+        livenessPassedElapsedMs = 0L
+        totalFaceDetectMs = 0L
+        faceDetectCount = 0
+        totalAgeInferMs = 0L
+        ageInferCount = 0
         livenessAssessor.reset()
         ageClassifier.reset()
         listener.onVerificationProgress(
             VerificationProgress(
                 accessState = AccessControlState.LIVE_PERSON_CHECK,
                 title = "Application Access Restricted",
-                statusMessage = "Checking authorized adult presence...",
-                challengeInstruction = livenessAssessor.challenge.instructionText,
-                progressFraction = 0.05f
+                statusMessage = "Checking adult presence...",
+                progressFraction = 0.08f
             )
         )
     }
@@ -87,8 +108,8 @@ class UnifiedVerificationAnalyzer(
             return
         }
 
-        val now = System.currentTimeMillis()
-        if (now - lastProcessedMs < frameIntervalMs) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastProcessedMs < FRAME_INTERVAL_MS) {
             imageProxy.close()
             return
         }
@@ -117,25 +138,25 @@ class UnifiedVerificationAnalyzer(
         val rotatedWidth = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
         val rotatedHeight = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
-        // Convert YUV -> RGB Bitmap only when we might need age estimation (after liveness passes)
-        val uprightBitmap: Bitmap? = if (livenessPassed) {
-            try {
-                val raw = imageProxy.toBitmap()
-                val rotated = ageEstimator.rotateBitmapIfNeeded(raw, rotation)
-                if (rotated !== raw) raw.recycle()
-                rotated
-            } catch (_: Exception) {
-                null
-            }
-        } else {
+        // Convert YUV -> upright RGB Bitmap strictly in volatile RAM for concurrent age sampling
+        val uprightBitmap: Bitmap? = try {
+            val raw = imageProxy.toBitmap()
+            val rotated = ageEstimator.rotateBitmapIfNeeded(raw, rotation)
+            if (rotated !== raw) raw.recycle()
+            rotated
+        } catch (_: Exception) {
             null
         }
 
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
         lastProcessedMs = now
+        val mlStartMs = SystemClock.elapsedRealtime()
 
         faceDetector.process(inputImage)
             .addOnSuccessListener { faces ->
+                val detectMs = (SystemClock.elapsedRealtime() - mlStartMs).coerceAtLeast(0L)
+                totalFaceDetectMs += detectMs
+                faceDetectCount++
                 if (!isTerminalState) {
                     processDetectedFaces(faces, rotatedWidth, rotatedHeight, now, uprightBitmap)
                 }
@@ -147,7 +168,7 @@ class UnifiedVerificationAnalyzer(
                         VerificationProgress(
                             accessState = AccessControlState.VERIFICATION_FAILED,
                             title = "Unable to verify adult access",
-                            statusMessage = "Face detection error. Please try again or contact your parent/guardian.",
+                            statusMessage = "Face detection error. Please try again or use Guardian PIN fallback.",
                             allowFallback = true
                         )
                     )
@@ -166,25 +187,22 @@ class UnifiedVerificationAnalyzer(
         timestampMs: Long,
         uprightBitmap: Bitmap?
     ) {
-        if (!livenessPassed) {
-            val obs = buildObservation(faces, imageWidth, imageHeight, timestampMs)
-            val livenessEval = livenessAssessor.evaluateFrame(obs)
+        if (faces.size == 1 && firstFaceDetectedElapsedMs == 0L) {
+            firstFaceDetectedElapsedMs = SystemClock.elapsedRealtime()
+        }
 
+        val obs = buildObservation(faces, imageWidth, imageHeight, timestampMs)
+
+        if (!livenessPassed) {
+            val livenessEval = livenessAssessor.evaluateFrame(obs)
             when (livenessEval.status) {
                 LivenessStatus.PASSED -> {
                     livenessPassed = true
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.AGE_BAND_ASSESSMENT,
-                            title = "Application Access Restricted",
-                            statusMessage = "Live person confirmed. Verifying adult age band...",
-                            challengeInstruction = "Hold steady briefly...",
-                            progressFraction = 0.75f
-                        )
-                    )
+                    livenessPassedElapsedMs = SystemClock.elapsedRealtime()
                 }
                 LivenessStatus.FAILED_TIMEOUT -> {
                     isTerminalState = true
+                    logPerfSummary("LIVENESS_TIMEOUT")
                     listener.onVerificationProgress(
                         VerificationProgress(
                             accessState = AccessControlState.VERIFICATION_FAILED,
@@ -193,23 +211,55 @@ class UnifiedVerificationAnalyzer(
                             allowFallback = true
                         )
                     )
+                    return
                 }
-                else -> {
+                LivenessStatus.NO_FACE, LivenessStatus.MULTIPLE_FACES -> {
+                    ageClassifier.reset()
                     listener.onVerificationProgress(
                         VerificationProgress(
                             accessState = AccessControlState.LIVE_PERSON_CHECK,
                             title = "Application Access Restricted",
                             statusMessage = livenessEval.message,
-                            challengeInstruction = livenessEval.challenge.instructionText,
-                            progressFraction = livenessEval.progressFraction * 0.7f
+                            progressFraction = livenessEval.progressFraction * 0.65f
                         )
                     )
+                    return
+                }
+                LivenessStatus.FACE_TOO_SMALL, LivenessStatus.EYES_UNAVAILABLE, LivenessStatus.STATIC_INPUT_SUSPECTED -> {
+                    listener.onVerificationProgress(
+                        VerificationProgress(
+                            accessState = AccessControlState.LIVE_PERSON_CHECK,
+                            title = "Application Access Restricted",
+                            statusMessage = livenessEval.message,
+                            progressFraction = livenessEval.progressFraction * 0.65f
+                        )
+                    )
+                    return
+                }
+                LivenessStatus.IN_PROGRESS -> {
+                    // Concurrent pre-collection on clear single-face live frames while passive liveness completes
+                    if (uprightBitmap != null && faces.size == 1) {
+                        val predicted = ageEstimator.estimateAge(uprightBitmap, faces.first().boundingBox)
+                        if (predicted != null) {
+                            totalAgeInferMs += ageEstimator.lastInferenceMs
+                            ageInferCount++
+                            ageClassifier.addSampleAndEvaluate(predicted)
+                        }
+                    }
+                    listener.onVerificationProgress(
+                        VerificationProgress(
+                            accessState = AccessControlState.LIVE_PERSON_CHECK,
+                            title = "Application Access Restricted",
+                            statusMessage = "Checking adult presence...",
+                            progressFraction = (livenessEval.progressFraction * 0.72f).coerceIn(0.15f, 0.78f)
+                        )
+                    )
+                    return
                 }
             }
-            return
         }
 
-        // Stage 3: Age-band classification on live verified single face
+        // Reach here ONLY when livenessPassed == true
         if (faces.size != 1) {
             livenessPassed = false
             livenessAssessor.reset()
@@ -219,11 +269,10 @@ class UnifiedVerificationAnalyzer(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
                     statusMessage = if (faces.isEmpty()) {
-                        "Face lost during verification. Please look at the device."
+                        "Checking adult presence..."
                     } else {
                         "Multiple faces detected. Ensure only one person is present."
                     },
-                    challengeInstruction = livenessAssessor.challenge.instructionText,
                     progressFraction = 0.1f
                 )
             )
@@ -232,7 +281,10 @@ class UnifiedVerificationAnalyzer(
 
         val face = faces.first()
         val predictedAge = if (uprightBitmap != null) {
-            ageEstimator.estimateAge(uprightBitmap, face.boundingBox)
+            ageEstimator.estimateAge(uprightBitmap, face.boundingBox)?.also {
+                totalAgeInferMs += ageEstimator.lastInferenceMs
+                ageInferCount++
+            }
         } else {
             null
         }
@@ -244,14 +296,14 @@ class UnifiedVerificationAnalyzer(
                     VerificationProgress(
                         accessState = AccessControlState.AGE_BAND_ASSESSMENT,
                         title = "Application Access Restricted",
-                        statusMessage = assessment.reason,
-                        challengeInstruction = "Hold steady...",
-                        progressFraction = 0.75f + (assessment.sampleCount / AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES.toFloat()) * 0.2f
+                        statusMessage = "Checking adult presence...",
+                        progressFraction = 0.78f + (assessment.sampleCount / AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES.toFloat()) * 0.18f
                     )
                 )
             }
             AgeBandOutcome.ADULT -> {
                 isTerminalState = true
+                logPerfSummary("ADULT_VERIFIED")
                 listener.onVerificationProgress(
                     VerificationProgress(
                         accessState = AccessControlState.ADULT_VERIFIED,
@@ -263,11 +315,12 @@ class UnifiedVerificationAnalyzer(
             }
             AgeBandOutcome.CHILD -> {
                 isTerminalState = true
+                logPerfSummary("CHILD_DETECTED")
                 listener.onVerificationProgress(
                     VerificationProgress(
                         accessState = AccessControlState.CHILD_DETECTED,
                         title = "Access Restricted",
-                        statusMessage = "A child cannot access this protected application. Please contact your parent or guardian.",
+                        statusMessage = "A child cannot access this protected application.",
                         progressFraction = 0f,
                         allowFallback = false
                     )
@@ -275,17 +328,32 @@ class UnifiedVerificationAnalyzer(
             }
             AgeBandOutcome.UNCERTAIN -> {
                 isTerminalState = true
+                logPerfSummary("AGE_UNCERTAIN")
                 listener.onVerificationProgress(
                     VerificationProgress(
                         accessState = AccessControlState.VERIFICATION_FAILED,
                         title = "Unable to verify adult access",
-                        statusMessage = "Unable to verify adult access. Please try again or contact your parent/guardian.",
+                        statusMessage = "Unable to verify adult access. Please try again or use Guardian PIN fallback.",
                         progressFraction = 0f,
                         allowFallback = true
                     )
                 )
             }
         }
+    }
+
+    private fun logPerfSummary(outcome: String) {
+        val now = SystemClock.elapsedRealtime()
+        val totalMs = if (verificationStartedElapsedMs > 0L) (now - verificationStartedElapsedMs) else 0L
+        val firstFaceMs = if (firstFaceDetectedElapsedMs > 0L) (firstFaceDetectedElapsedMs - verificationStartedElapsedMs) else -1L
+        val livenessMs = if (livenessPassedElapsedMs > 0L) (livenessPassedElapsedMs - verificationStartedElapsedMs) else -1L
+        val avgFaceMs = if (faceDetectCount > 0) totalFaceDetectMs / faceDetectCount else 0L
+        val avgAgeMs = if (ageInferCount > 0) totalAgeInferMs / ageInferCount else 0L
+        Log.d(
+            TAG,
+            "outcome=$outcome totalMs=$totalMs firstFaceMs=$firstFaceMs livenessMs=$livenessMs " +
+                "avgFaceMs=$avgFaceMs avgAgeInferMs=$avgAgeMs modelInitMs=${TfliteAgeEstimator.lastModelInitMs}"
+        )
     }
 
     private fun buildObservation(

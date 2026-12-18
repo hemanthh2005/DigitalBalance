@@ -43,7 +43,9 @@ data class HomeUiState(
     val riskResult: RiskAssessmentResult? = null,
     val recommendations: List<RecommendationEntity> = emptyList(),
     val isChildModeActive: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
     val protectedAppsCount: Int = 0,
+    val protectedAppNamesSummary: String = "",
     val unreadNotificationsCount: Int = 0
 )
 
@@ -72,7 +74,12 @@ class HomeViewModel @Inject constructor(
 
     fun checkPermissionAndLoadData() {
         val hasPermission = checkUsagePermission()
-        _uiState.value = _uiState.value.copy(hasUsagePermission = hasPermission)
+        val hasAccessibility = com.digitalbalance.app.services.accessibility.AppProtectionAccessibilityService
+            .isAccessibilitySettingEnabled(context)
+        _uiState.value = _uiState.value.copy(
+            hasUsagePermission = hasPermission,
+            isAccessibilityEnabled = hasAccessibility
+        )
 
         if (hasPermission) {
             viewModelScope.launch {
@@ -165,13 +172,21 @@ class HomeViewModel @Inject constructor(
 
         viewModelScope.launch {
             childSafetyRepository.getSettings().collect { settings ->
-                _uiState.value = _uiState.value.copy(isChildModeActive = settings?.childModeEnabled == true)
+                _uiState.value = _uiState.value.copy(
+                    isChildModeActive = settings?.childModeEnabled == true,
+                    isAccessibilityEnabled = com.digitalbalance.app.services.accessibility.AppProtectionAccessibilityService
+                        .isAccessibilitySettingEnabled(context)
+                )
             }
         }
 
         viewModelScope.launch {
             childSafetyRepository.getProtectedApps().collect { apps ->
-                _uiState.value = _uiState.value.copy(protectedAppsCount = apps.size)
+                val activeApps = apps.filter { it.isProtected }
+                _uiState.value = _uiState.value.copy(
+                    protectedAppsCount = activeApps.size,
+                    protectedAppNamesSummary = activeApps.take(2).joinToString(", ") { it.appName }
+                )
             }
         }
     }

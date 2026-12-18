@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -147,16 +148,20 @@ fun InsightsScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                 modifier = Modifier.fillMaxWidth(),
+                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "Overall Behavioral Risk",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = TextWhitePrimary
+                                    color = TextWhitePrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 RiskBadge(riskLevel = risk.riskLevel, score = risk.score)
                             }
 
@@ -291,7 +296,10 @@ fun InsightsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(40.dp)
@@ -306,31 +314,38 @@ fun InsightsScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = usage.appName,
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.Medium,
-                                                color = TextWhitePrimary
+                                                color = TextWhitePrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = "${usage.category} • ${usage.sessionCount} launches",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = TextMutedSecondary
+                                                color = TextMutedSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
 
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "${appMins}m",
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = StitchAccentEmerald
+                                        color = StitchAccentEmerald,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
 
                                 if (index < state.usageList.size - 1) {
-                                    Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                                 }
                             }
                         }
@@ -387,24 +402,30 @@ fun CategoryDistributionChartCard(usageList: List<AppUsageEntity>) {
                     Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = catName,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = TextWhitePrimary
+                                color = TextWhitePrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "$percentage%",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = StitchAccentEmerald
+                                color = StitchAccentEmerald,
+                                maxLines = 1
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         LinearProgressIndicator(
-                            progress = shareFraction.coerceIn(0f, 1f),
+                            progress = { shareFraction.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
@@ -466,24 +487,30 @@ fun TopAppsBarChartCard(usageList: List<AppUsageEntity>) {
                     Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = app.appName,
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
-                                color = TextWhitePrimary
+                                color = TextWhitePrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "${mins}m",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = StitchAccentEmerald
+                                color = StitchAccentEmerald,
+                                maxLines = 1
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         LinearProgressIndicator(
-                            progress = fraction,
+                            progress = { fraction },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(10.dp)
@@ -505,27 +532,32 @@ fun IndicatorRow(
     maxPenalty: Int,
     detail: String
 ) {
-    Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = TextWhitePrimary
+                color = TextWhitePrimary,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = "-$currentPenalty / -$maxPenalty pts",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (currentPenalty > 10) RiskHighColor else TextWhitePrimary
+                color = if (currentPenalty > 10) RiskHighColor else TextWhitePrimary,
+                maxLines = 1,
+                softWrap = false
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
         LinearProgressIndicator(
-            progress = (currentPenalty.toFloat() / maxPenalty.toFloat()).coerceIn(0f, 1f),
+            progress = { (currentPenalty.toFloat() / maxPenalty.toFloat()).coerceIn(0f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)

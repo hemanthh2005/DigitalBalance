@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.os.SystemClock
+import android.util.Log
 import org.tensorflow.lite.Interpreter
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -23,40 +25,71 @@ import java.nio.channels.FileChannel
 class TfliteAgeEstimator(context: Context) {
 
     companion object {
+        private const val TAG = "VERIFICATION_PERF"
         private const val MODEL_ASSET_NAME = "model_age_q.tflite"
         private const val INPUT_SIZE = 200
         private const val OUTPUT_SCALE_YEARS = 116f
+
+        private val interpreterLock = Any()
+
+        @Volatile
+        private var sharedInterpreter: Interpreter? = null
+
+        @Volatile
+        var lastModelInitMs: Long = 0L
+            private set
+
+        /**
+         * Pre-loads the TFLite age model interpreter once per process so protected-app launch
+         * verification does not incur cold model-loading latency.
+         */
+        fun warmUp(context: Context) {
+            getOrCreateInterpreter(context.applicationContext)
+        }
+
+        private fun getOrCreateInterpreter(appContext: Context): Interpreter? {
+            sharedInterpreter?.let { return it }
+            synchronized(interpreterLock) {
+                sharedInterpreter?.let { return it }
+                val startMs = SystemClock.elapsedRealtime()
+                val loaded = try {
+                    val assetFd = appContext.assets.openFd(MODEL_ASSET_NAME)
+                    FileInputStream(assetFd.fileDescriptor).use { fis ->
+                        val mappedByteBuffer = fis.channel.map(
+                            FileChannel.MapMode.READ_ONLY,
+                            assetFd.startOffset,
+                            assetFd.declaredLength
+                        )
+                        val options = Interpreter.Options().apply {
+                            setNumThreads(4)
+                        }
+                        Interpreter(mappedByteBuffer, options)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                lastModelInitMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+                Log.d(TAG, "TFLite age model init=${lastModelInitMs}ms ready=${loaded != null}")
+                sharedInterpreter = loaded
+                return loaded
+            }
+        }
     }
 
-    private var interpreter: Interpreter? = null
+    private val appContext = context.applicationContext
     private val inputBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(4 * INPUT_SIZE * INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
     private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
 
+    @Volatile
+    var lastInferenceMs: Long = 0L
+        private set
+
     val isReady: Boolean
-        get() = interpreter != null
+        get() = getOrCreateInterpreter(appContext) != null
 
     init {
-        interpreter = loadModelInterpreter(context)
-    }
-
-    private fun loadModelInterpreter(context: Context): Interpreter? {
-        return try {
-            val assetFd = context.assets.openFd(MODEL_ASSET_NAME)
-            FileInputStream(assetFd.fileDescriptor).use { fis ->
-                val mappedByteBuffer = fis.channel.map(
-                    FileChannel.MapMode.READ_ONLY,
-                    assetFd.startOffset,
-                    assetFd.declaredLength
-                )
-                val options = Interpreter.Options().apply {
-                    setNumThreads(2)
-                }
-                Interpreter(mappedByteBuffer, options)
-            }
-        } catch (_: Exception) {
-            null
-        }
+        getOrCreateInterpreter(appContext)
     }
 
     /**
@@ -64,7 +97,7 @@ class TfliteAgeEstimator(context: Context) {
      * Does NOT retain references to [uprightBitmap].
      */
     fun estimateAge(uprightBitmap: Bitmap, faceBoundingBox: Rect): Float? {
-        val activeInterpreter = interpreter ?: return null
+        val activeInterpreter = getOrCreateInterpreter(appContext) ?: return null
 
         // Add 20% context margin around ML Kit bounding box, matching UTKFace alignment proportions
         val padX = (faceBoundingBox.width() * 0.20f).toInt()
@@ -78,6 +111,7 @@ class TfliteAgeEstimator(context: Context) {
         val cropHeight = bottom - top
         if (cropWidth < 24 || cropHeight < 24) return null
 
+        val inferStartMs = SystemClock.elapsedRealtime()
         var cropped: Bitmap? = null
         var resized: Bitmap? = null
         return try {
@@ -97,7 +131,10 @@ class TfliteAgeEstimator(context: Context) {
             inputBuffer.rewind()
 
             val output = Array(1) { FloatArray(1) }
-            activeInterpreter.run(inputBuffer, output)
+            synchronized(interpreterLock) {
+                activeInterpreter.run(inputBuffer, output)
+            }
+            lastInferenceMs = (SystemClock.elapsedRealtime() - inferStartMs).coerceAtLeast(0L)
             val estimatedAge = output[0][0] * OUTPUT_SCALE_YEARS
             if (estimatedAge.isNaN() || estimatedAge.isInfinite()) null else estimatedAge
         } catch (_: Exception) {
@@ -115,11 +152,6 @@ class TfliteAgeEstimator(context: Context) {
     }
 
     fun close() {
-        try {
-            interpreter?.close()
-        } catch (_: Exception) {
-        } finally {
-            interpreter = null
-        }
+        // Shared process-wide interpreter stays warm across overlay launches; no-op here.
     }
 }

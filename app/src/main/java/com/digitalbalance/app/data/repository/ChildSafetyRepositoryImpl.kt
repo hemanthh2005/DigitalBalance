@@ -20,6 +20,14 @@ class ChildSafetyRepositoryImpl @Inject constructor(
     private val protectedAppDao: ProtectedAppDao
 ) : ChildSafetyRepository {
 
+    private val cacheLock = Any()
+
+    @Volatile
+    private var cachedChildModeEnabled: Boolean? = null
+
+    @Volatile
+    private var cachedProtectedPackages: MutableSet<String>? = null
+
     override fun getSettings(): Flow<SettingsEntity?> {
         return settingsDao.getSettings()
     }
@@ -32,6 +40,7 @@ class ChildSafetyRepositoryImpl @Inject constructor(
         val currentSettings = settingsDao.getSettingsSync() ?: SettingsEntity()
         val updated = currentSettings.copy(childModeEnabled = enabled)
         settingsDao.updateSettings(updated)
+        cachedChildModeEnabled = enabled
         return@withContext true
     }
 
@@ -54,7 +63,7 @@ class ChildSafetyRepositoryImpl @Inject constructor(
         return@withContext verifyPinHash(pin, storedHash)
     }
 
-    override suspend fun addProtectedApp(packageName: String, appName: String, limitMinutes: Int) = withContext(Dispatchers.IO) {
+    override suspend fun addProtectedApp(packageName: String, appName: String, limitMinutes: Int): Unit = withContext(Dispatchers.IO) {
         val entity = ProtectedAppEntity(
             packageName = packageName,
             appName = appName,
@@ -63,18 +72,36 @@ class ChildSafetyRepositoryImpl @Inject constructor(
             requiresAdultVerification = true
         )
         protectedAppDao.insertOrUpdateProtectedApp(entity)
+        synchronized(cacheLock) {
+            cachedProtectedPackages?.add(packageName)
+        }
     }
 
-    override suspend fun removeProtectedApp(packageName: String) = withContext(Dispatchers.IO) {
+    override suspend fun removeProtectedApp(packageName: String): Unit = withContext(Dispatchers.IO) {
         protectedAppDao.removeProtectedApp(packageName)
+        synchronized(cacheLock) {
+            cachedProtectedPackages?.remove(packageName)
+        }
     }
 
-    override suspend fun isAppProtected(packageName: String): Boolean = withContext(Dispatchers.IO) {
-        val settings = settingsDao.getSettingsSync()
-        if (settings?.childModeEnabled != true) return@withContext false
+    override suspend fun isAppProtected(packageName: String): Boolean {
+        val modeEnabled = cachedChildModeEnabled
+        val pkgSet = cachedProtectedPackages
+        if (modeEnabled != null && pkgSet != null) {
+            if (!modeEnabled) return false
+            return synchronized(cacheLock) { pkgSet.contains(packageName) }
+        }
 
-        val app = protectedAppDao.getProtectedApp(packageName)
-        return@withContext app?.isProtected == true
+        return withContext(Dispatchers.IO) {
+            val settings = settingsDao.getSettingsSync()
+            val enabled = settings?.childModeEnabled == true
+            val activeApps = protectedAppDao.getActiveProtectedAppsSync().map { it.packageName }.toMutableSet()
+            synchronized(cacheLock) {
+                cachedChildModeEnabled = enabled
+                cachedProtectedPackages = activeApps
+                enabled && activeApps.contains(packageName)
+            }
+        }
     }
 
     private fun createSaltedPinHash(pin: String): String {

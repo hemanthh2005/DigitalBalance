@@ -108,70 +108,74 @@ class UsageRepositoryImpl @Inject constructor(
         val dynamicLaunchers = getInstalledLaunchers(pm)
         val allExcludedLaunchers = systemLaunchers + dynamicLaunchers
         val resultMap = mutableMapOf<String, List<AppUsageEntity>>()
+        val appNameCache = HashMap<String, String>(64)
+
+        fun resolveAppNameCached(pkg: String): String {
+            return appNameCache.getOrPut(pkg) { getAppNameForPackage(pm, pkg) }
+        }
 
         if (usageStatsManager != null) {
-            val usageEvents = usageStatsManager.queryEvents(start7DaysMs, endNowMs)
-            val rawEvents = mutableListOf<RawUsageEvent>()
-            val event = UsageEvents.Event()
-
-            while (usageEvents.hasNextEvent()) {
-                usageEvents.getNextEvent(event)
-                val eventType = when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> SessionReconstructor.EVENT_MOVE_TO_FOREGROUND
-                    UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED -> SessionReconstructor.EVENT_MOVE_TO_BACKGROUND
-                    UsageEvents.Event.SCREEN_NON_INTERACTIVE, UsageEvents.Event.KEYGUARD_SHOWN -> SessionReconstructor.EVENT_SCREEN_NON_INTERACTIVE
-                    else -> continue
-                }
-                val pkg = event.packageName ?: continue
-                val appName = getAppNameForPackage(pm, pkg)
-                rawEvents.add(
-                    RawUsageEvent(
-                        packageName = pkg,
-                        appName = appName,
-                        eventType = eventType,
-                        timestampMs = event.timeStamp
-                    )
-                )
-            }
-
-            // Reconstruct exact screen-on sessions
-            val reconstructedSessions = SessionReconstructor.reconstructSessions(
-                events = rawEvents,
-                queryEndTimeMs = endNowMs,
-                selfPackageName = selfPackageName,
-                dynamicLaunchers = dynamicLaunchers
-            )
-
-            // Persist reconstructed sessions
-            val sessionEntities = reconstructedSessions.map { session ->
-                com.digitalbalance.app.data.local.entity.SessionEntity(
-                    packageName = session.packageName,
-                    appName = session.appName,
-                    startTimeMs = session.startTimeMs,
-                    endTimeMs = session.endTimeMs,
-                    durationMs = session.durationMs,
-                    date = session.date,
-                    isMidnightSplit = session.isMidnightSplit
-                )
-            }
-            try {
-                sessionDao.insertSessions(sessionEntities)
-            } catch (_: Exception) {}
-
-            val sessionsByDate = reconstructedSessions.groupBy { it.date }
-
+            val todayStr = sdfDate.format(Date(endNowMs))
             val datesList = mutableListOf<String>()
+            val allDaySessions = mutableListOf<com.digitalbalance.app.data.local.entity.SessionEntity>()
+
             for (i in 6 downTo 0) {
-                val c = Calendar.getInstance(timeZone).apply {
+                val calDayStart = Calendar.getInstance(timeZone).apply {
                     add(Calendar.DAY_OF_YEAR, -i)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
                 }
-                datesList.add(sdfDate.format(c.time))
-            }
+                val dateStr = sdfDate.format(calDayStart.time)
+                datesList.add(dateStr)
 
-            val todayStr = sdfDate.format(Date())
+                val dayStartMs = calDayStart.timeInMillis
+                val dayEndMs = if (dateStr == todayStr) {
+                    endNowMs
+                } else {
+                    (calDayStart.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+                }
 
-            for (dateStr in datesList) {
-                val daySessions = sessionsByDate[dateStr] ?: emptyList()
+                // Look back 6h before midnight to capture sessions crossing 00:00 cleanly,
+                // while isolating each day from multi-day UsageEvents buffer truncation.
+                val queryStartMs = dayStartMs - (6L * 60L * 60L * 1000L)
+                val usageEvents = usageStatsManager.queryEvents(queryStartMs, dayEndMs)
+                val rawEvents = mutableListOf<RawUsageEvent>()
+                val event = UsageEvents.Event()
+
+                while (usageEvents.hasNextEvent()) {
+                    usageEvents.getNextEvent(event)
+                    val mappedType = when (event.eventType) {
+                        UsageEvents.Event.ACTIVITY_RESUMED -> SessionReconstructor.EVENT_MOVE_TO_FOREGROUND
+                        UsageEvents.Event.ACTIVITY_PAUSED -> SessionReconstructor.EVENT_MOVE_TO_BACKGROUND
+                        UsageEvents.Event.ACTIVITY_STOPPED -> SessionReconstructor.EVENT_ACTIVITY_STOPPED
+                        UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                        UsageEvents.Event.KEYGUARD_SHOWN,
+                        UsageEvents.Event.DEVICE_SHUTDOWN -> SessionReconstructor.EVENT_SCREEN_NON_INTERACTIVE
+                        else -> continue
+                    }
+                    val pkg = event.packageName ?: continue
+                    rawEvents.add(
+                        RawUsageEvent(
+                            packageName = pkg,
+                            appName = resolveAppNameCached(pkg),
+                            eventType = mappedType,
+                            timestampMs = event.timeStamp,
+                            className = event.className ?: ""
+                        )
+                    )
+                }
+
+                val daySessions = SessionReconstructor.reconstructSessions(
+                    events = rawEvents,
+                    queryEndTimeMs = dayEndMs,
+                    selfPackageName = selfPackageName,
+                    dynamicLaunchers = dynamicLaunchers
+                ).filter { it.date == dateStr }
+
+                allDaySessions.addAll(daySessions)
+
                 val rawDailyList = aggregator.aggregateSessionsToDailyUsage(dateStr, daySessions)
 
                 var rawTotalMs = 0L
@@ -207,49 +211,41 @@ class UsageRepositoryImpl @Inject constructor(
                     }
                 }
 
-                // If event query had no sessions for a past date, fallback to queryUsageStats for that day
-                if (finalFilteredList.isEmpty()) {
-                    val calDayStart = Calendar.getInstance(timeZone).apply {
-                        time = sdfDate.parse(dateStr) ?: Date()
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }
-                    val calDayEnd = (calDayStart.clone() as Calendar).apply {
-                        if (dateStr == todayStr) {
-                            timeInMillis = endNowMs
-                        } else {
-                            add(Calendar.DAY_OF_YEAR, 1)
-                        }
-                    }
-
+                // Fallback ONLY for past days where circular UsageEvents buffer no longer retains events
+                if (finalFilteredList.isEmpty() && dateStr != todayStr) {
                     val sysStats = usageStatsManager.queryUsageStats(
                         UsageStatsManager.INTERVAL_DAILY,
-                        calDayStart.timeInMillis,
-                        calDayEnd.timeInMillis
+                        dayStartMs,
+                        dayEndMs
                     )
                     if (!sysStats.isNullOrEmpty()) {
+                        val mergedByPkg = mutableMapOf<String, Long>()
                         for (stat in sysStats) {
+                            // Only include daily buckets whose window substantially belongs to this local day
+                            if (stat.firstTimeStamp >= dayEndMs || stat.lastTimeStamp <= dayStartMs) continue
                             val pkg = stat.packageName ?: continue
                             if (pkg == selfPackageName || allExcludedLaunchers.contains(pkg)) continue
                             if (stat.totalTimeInForeground > 0L && isUserFacingApp(pm, pkg)) {
-                                val appName = getAppNameForPackage(pm, pkg)
-                                val cat = categoryProvider.getCategory(pkg)
-                                val entity = AppUsageEntity(
+                                mergedByPkg[pkg] = maxOf(mergedByPkg[pkg] ?: 0L, stat.totalTimeInForeground)
+                            }
+                        }
+                        for ((pkg, fgMs) in mergedByPkg) {
+                            val appName = resolveAppNameCached(pkg)
+                            val cat = categoryProvider.getCategory(pkg)
+                            finalFilteredList.add(
+                                AppUsageEntity(
                                     date = dateStr,
                                     packageName = pkg,
                                     appName = appName,
                                     category = cat.name,
-                                    foregroundTimeMs = stat.totalTimeInForeground,
+                                    foregroundTimeMs = fgMs,
                                     sessionCount = 1,
                                     isSocialMedia = categoryProvider.isSocialMedia(pkg),
                                     isSyncPending = true,
                                     updatedAt = System.currentTimeMillis()
                                 )
-                                finalFilteredList.add(entity)
-                                filteredTotalMs += stat.totalTimeInForeground
-                            }
+                            )
+                            filteredTotalMs += fgMs
                         }
                     }
                 }
@@ -260,7 +256,7 @@ class UsageRepositoryImpl @Inject constructor(
                 }
 
                 finalFilteredList.sortByDescending { it.foregroundTimeMs }
-                appUsageDao.insertOrUpdateUsage(finalFilteredList)
+                appUsageDao.replaceUsageForDate(dateStr, finalFilteredList)
                 resultMap[dateStr] = finalFilteredList
 
                 val h = filteredTotalMs / (1000 * 60 * 60)
@@ -269,6 +265,11 @@ class UsageRepositoryImpl @Inject constructor(
                     "SCREEN_TIME_HISTORY",
                     "[SCREEN_TIME_HISTORY] $dateStr = $filteredTotalMs ms (${h}h ${m}m)"
                 )
+            }
+
+            try {
+                sessionDao.replaceSessionsForDates(datesList, allDaySessions)
+            } catch (_: Exception) {
             }
         }
 
@@ -374,7 +375,9 @@ class UsageRepositoryImpl @Inject constructor(
     }
 
     private fun getTodayDateString(): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = java.util.TimeZone.getDefault()
+        }
         return sdf.format(Date())
     }
 }

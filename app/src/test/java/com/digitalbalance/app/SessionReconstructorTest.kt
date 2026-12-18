@@ -116,4 +116,23 @@ class SessionReconstructorTest {
         val sessions = SessionReconstructor.reconstructSessions(emptyList(), 100000L)
         assertTrue(sessions.isEmpty())
     }
+
+    @Test
+    fun testMultiActivityDelayedStopDoesNotKillActiveForegroundSession() {
+        // Simulates Instagram switching from MainActivity to Modal/ReelActivity where old Activity's
+        // ACTIVITY_STOPPED arrives ~500ms after the new Activity resumed.
+        val pkg = "com.instagram.android"
+        val events = listOf(
+            RawUsageEvent(pkg, "Instagram", SessionReconstructor.EVENT_MOVE_TO_FOREGROUND, 1_000L, "MainActivity"),
+            RawUsageEvent(pkg, "Instagram", SessionReconstructor.EVENT_MOVE_TO_BACKGROUND, 61_000L, "MainActivity"),
+            RawUsageEvent(pkg, "Instagram", SessionReconstructor.EVENT_MOVE_TO_FOREGROUND, 61_040L, "ReelActivity"),
+            RawUsageEvent(pkg, "Instagram", SessionReconstructor.EVENT_ACTIVITY_STOPPED, 61_600L, "MainActivity"),
+            RawUsageEvent(pkg, "Instagram", SessionReconstructor.EVENT_MOVE_TO_BACKGROUND, 121_040L, "ReelActivity")
+        )
+
+        val sessions = SessionReconstructor.reconstructSessions(events, 200_000L)
+        val totalMs = sessions.sumOf { it.durationMs }
+        assertEquals(120_000L, totalMs)
+        assertEquals(1, sessions.size)
+    }
 }

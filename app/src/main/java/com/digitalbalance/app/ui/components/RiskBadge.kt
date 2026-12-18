@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.digitalbalance.app.domain.model.RiskLevel
@@ -22,22 +23,25 @@ fun RiskBadge(
     score: Int,
     modifier: Modifier = Modifier
 ) {
-    val (backgroundColor, label) = when (riskLevel) {
-        RiskLevel.LOW -> RiskLowColor to "LOW RISK ($score/100)"
-        RiskLevel.MODERATE -> RiskModerateColor to "MODERATE RISK ($score/100)"
-        RiskLevel.HIGH -> RiskHighColor to "HIGH RISK ($score/100)"
+    val (backgroundColor, textColor, label) = when (riskLevel) {
+        RiskLevel.LOW -> Triple(RiskLowColor, Color.White, "LOW RISK ($score/100)")
+        RiskLevel.MODERATE -> Triple(RiskModerateColor, Color(0xFF1F1600), "MODERATE RISK ($score/100)")
+        RiskLevel.HIGH -> Triple(RiskHighColor, Color.White, "HIGH RISK ($score/100)")
     }
 
     Box(
         modifier = modifier
             .background(backgroundColor, shape = RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = textColor,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

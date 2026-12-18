@@ -32,13 +32,16 @@ data class InstalledAppInfo(
 data class ChildModeUiState(
     val isChildModeEnabled: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
+    val isAccessibilityServiceConnected: Boolean = false,
+    val hasCameraPermission: Boolean = false,
     val protectedApps: List<ProtectedAppEntity> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val searchQuery: String = "",
     val selectedFilter: String = "ALL", // "ALL", "PROTECTED", "UNPROTECTED"
     val guardianPinSet: Boolean = false,
     val protectedCount: Int = 0,
-    val unreadNotificationsCount: Int = 0
+    val unreadNotificationsCount: Int = 0,
+    val lastInterceptLatencyMs: Long = 0L
 )
 
 @HiltViewModel
@@ -54,6 +57,7 @@ class ChildModeViewModel @Inject constructor(
     val uiState: StateFlow<ChildModeUiState> = _uiState.asStateFlow()
 
     init {
+        refreshRuntimeStatus()
         loadChildModeState()
         viewModelScope.launch {
             notificationDao.getUnreadCount().collect { count ->
@@ -62,13 +66,24 @@ class ChildModeViewModel @Inject constructor(
         }
     }
 
+    fun refreshRuntimeStatus() {
+        _uiState.value = _uiState.value.copy(
+            isAccessibilityEnabled = isAccessibilityServiceEnabled(),
+            isAccessibilityServiceConnected = AppProtectionAccessibilityService.isServiceConnected,
+            hasCameraPermission = hasCameraPermission(),
+            lastInterceptLatencyMs = AppProtectionAccessibilityService.lastInterceptLatencyMs
+        )
+    }
+
     fun loadChildModeState() {
         viewModelScope.launch {
             childSafetyRepository.getSettings().collect { settings ->
                 _uiState.value = _uiState.value.copy(
                     isChildModeEnabled = settings?.childModeEnabled == true,
                     guardianPinSet = !settings?.guardianPinHash.isNullOrBlank(),
-                    isAccessibilityEnabled = isAccessibilityServiceEnabled()
+                    isAccessibilityEnabled = isAccessibilityServiceEnabled(),
+                    isAccessibilityServiceConnected = AppProtectionAccessibilityService.isServiceConnected,
+                    hasCameraPermission = hasCameraPermission()
                 )
             }
         }
@@ -164,20 +179,10 @@ class ChildModeViewModel @Inject constructor(
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
-        val expectedService = "${context.packageName}/${AppProtectionAccessibilityService::class.java.canonicalName}"
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
+        return AppProtectionAccessibilityService.isAccessibilitySettingEnabled(context)
+    }
 
-        val colonSplitter = TextUtils.SimpleStringSplitter(':')
-        colonSplitter.setString(enabledServices)
-        while (colonSplitter.hasNext()) {
-            val componentName = colonSplitter.next()
-            if (componentName.equals(expectedService, ignoreCase = true)) {
-                return true
-            }
-        }
-        return false
+    private fun hasCameraPermission(): Boolean {
+        return context.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 }

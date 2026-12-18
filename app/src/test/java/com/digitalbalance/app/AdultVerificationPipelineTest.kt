@@ -35,7 +35,7 @@ class AdultVerificationPipelineTest {
 
     @Test
     fun singleFrame_cannotPassLiveness() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_TWICE)
+        val assessor = LivenessAssessor(challenge = LivenessChallenge.PASSIVE_TEMPORAL)
         val result = assessor.evaluateFrame(obs(ts = 1000L))
         assertNotEquals(LivenessStatus.PASSED, result.status)
         assertEquals(LivenessStatus.IN_PROGRESS, result.status)
@@ -43,65 +43,49 @@ class AdultVerificationPipelineTest {
 
     @Test
     fun staticPhotoFrames_areSuspectedThenFailTimeout() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_TWICE, timeoutMs = 6000L)
+        val assessor = LivenessAssessor(timeoutMs = 3000L)
         var lastStatus = LivenessStatus.IN_PROGRESS
-        for (i in 0 until 26) {
-            lastStatus = assessor.evaluateFrame(obs(ts = 1000L + i * 200L)).status
+        for (i in 0 until 20) {
+            lastStatus = assessor.evaluateFrame(obs(ts = 1000L + i * 110L)).status
         }
         assertEquals(LivenessStatus.STATIC_INPUT_SUSPECTED, lastStatus)
 
-        val timeoutResult = assessor.evaluateFrame(obs(ts = 7500L))
+        val timeoutResult = assessor.evaluateFrame(obs(ts = 5000L))
         assertEquals(LivenessStatus.FAILED_TIMEOUT, timeoutResult.status)
     }
 
     @Test
     fun missingEyeClassification_failsClosedAsUnavailable() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_TWICE)
+        val assessor = LivenessAssessor()
         val result = assessor.evaluateFrame(obs(ts = 1000L, leftEye = -1f, rightEye = -1f))
         assertEquals(LivenessStatus.EYES_UNAVAILABLE, result.status)
     }
 
     @Test
     fun multipleFaces_resetsProgressAndBlocks() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_TWICE)
-        assessor.evaluateFrame(obs(ts = 1000L, leftEye = 0.9f, rightEye = 0.9f))
-        assessor.evaluateFrame(obs(ts = 1200L, leftEye = 0.1f, rightEye = 0.1f))
-        assessor.evaluateFrame(obs(ts = 1400L, leftEye = 0.9f, rightEye = 0.9f))
+        val assessor = LivenessAssessor()
+        assessor.evaluateFrame(obs(ts = 1000L, noseX = 0.50f))
+        assessor.evaluateFrame(obs(ts = 1150L, noseX = 0.51f))
+        assessor.evaluateFrame(obs(ts = 1300L, noseX = 0.52f))
+        assessor.evaluateFrame(obs(ts = 1450L, noseX = 0.53f))
 
         val multi = assessor.evaluateFrame(obs(ts = 1600L, faceCount = 2))
         assertEquals(LivenessStatus.MULTIPLE_FACES, multi.status)
 
-        // Single subsequent blink must NOT reach PASSED because first blink was wiped
-        val after = assessor.evaluateFrame(obs(ts = 1800L, leftEye = 0.1f, rightEye = 0.1f, noseX = 0.53f))
+        // Immediately returning to single face cannot pass in 1 frame because streak was wiped
+        val after = assessor.evaluateFrame(obs(ts = 1750L, noseX = 0.54f))
         assertNotEquals(LivenessStatus.PASSED, after.status)
     }
 
     @Test
-    fun blinkTwiceWithNaturalMotion_passesLiveness() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_TWICE)
+    fun passiveTemporalNaturalMotion_passesFastWithinOneSecond() {
+        val assessor = LivenessAssessor()
         val frames = listOf(
-            obs(ts = 1000L, leftEye = 0.9f, rightEye = 0.9f, noseX = 0.50f),
-            obs(ts = 1200L, leftEye = 0.1f, rightEye = 0.1f, noseX = 0.51f),
-            obs(ts = 1400L, leftEye = 0.9f, rightEye = 0.9f, noseX = 0.50f),
-            obs(ts = 1600L, leftEye = 0.1f, rightEye = 0.1f, noseX = 0.52f),
-            obs(ts = 1800L, leftEye = 0.9f, rightEye = 0.9f, noseX = 0.50f),
-            obs(ts = 2000L, leftEye = 0.9f, rightEye = 0.9f, noseX = 0.51f)
-        )
-        var status = LivenessStatus.IN_PROGRESS
-        frames.forEach { status = assessor.evaluateFrame(it).status }
-        assertEquals(LivenessStatus.PASSED, status)
-    }
-
-    @Test
-    fun blinkAndHeadTurnWithNaturalMotion_passesLiveness() {
-        val assessor = LivenessAssessor(challenge = LivenessChallenge.BLINK_AND_HEAD_TURN)
-        val frames = listOf(
-            obs(ts = 1000L, leftEye = 0.9f, rightEye = 0.9f, yaw = 0f),
-            obs(ts = 1200L, leftEye = 0.1f, rightEye = 0.1f, yaw = 2f),
-            obs(ts = 1400L, leftEye = 0.9f, rightEye = 0.9f, yaw = 14f),
-            obs(ts = 1600L, leftEye = 0.9f, rightEye = 0.9f, yaw = 16f),
-            obs(ts = 1800L, leftEye = 0.9f, rightEye = 0.9f, yaw = 4f),
-            obs(ts = 2000L, leftEye = 0.9f, rightEye = 0.9f, yaw = 1f)
+            obs(ts = 1000L, leftEye = 0.90f, rightEye = 0.90f, noseX = 0.500f, yaw = 0f),
+            obs(ts = 1150L, leftEye = 0.88f, rightEye = 0.89f, noseX = 0.504f, yaw = 0.5f),
+            obs(ts = 1300L, leftEye = 0.82f, rightEye = 0.84f, noseX = 0.508f, yaw = 1.0f),
+            obs(ts = 1450L, leftEye = 0.89f, rightEye = 0.90f, noseX = 0.505f, yaw = 0.4f),
+            obs(ts = 1600L, leftEye = 0.91f, rightEye = 0.90f, noseX = 0.509f, yaw = 0.9f)
         )
         var status = LivenessStatus.IN_PROGRESS
         frames.forEach { status = assessor.evaluateFrame(it).status }

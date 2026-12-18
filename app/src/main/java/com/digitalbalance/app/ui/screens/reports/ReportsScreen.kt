@@ -114,29 +114,49 @@ fun ReportsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Daily Summary (${report.reportDate})",
+                                    text = "Daily Summary",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = TextWhitePrimary
+                                    color = TextWhitePrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1
                                 )
                                 val level = try { RiskLevel.valueOf(report.riskLevel) } catch (_: Exception) { RiskLevel.LOW }
                                 RiskBadge(riskLevel = level, score = report.riskScore)
                             }
+                            Text(
+                                text = "Date: ${report.reportDate}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextMutedSecondary
+                            )
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
                             val screenMins = report.totalScreenTimeMs / (1000 * 60)
                             val socialMins = report.socialMediaTimeMs / (1000 * 60)
 
-                            ReportMetricRow("Total Screen Time:", "${screenMins / 60}h ${screenMins % 60}m")
-                            ReportMetricRow("Social & Video Time:", "${socialMins / 60}h ${socialMins % 60}m")
-                            ReportMetricRow("Total App Open Sessions:", "${report.totalSessions} opens")
-                            ReportMetricRow("Top Used Apps:", report.topAppsSummary)
+                            ReportMetricRow("Total Screen Time", "${screenMins / 60}h ${screenMins % 60}m")
+                            ReportMetricRow("Social & Video Time", "${socialMins / 60}h ${socialMins % 60}m")
+                            ReportMetricRow("Total App Open Sessions", "${report.totalSessions} opens")
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Top Used Apps",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMutedSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = report.topAppsSummary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextWhitePrimary
+                            )
 
                             Spacer(modifier = Modifier.height(16.dp))
 
                             Text(
-                                text = "Observed Behavioral Indicators:",
+                                text = "Observed Behavioral Indicators",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = TextWhitePrimary
@@ -169,7 +189,8 @@ fun ReportsScreen(
                                     Text(
                                         text = "Download PDF Report",
                                         fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -188,13 +209,13 @@ fun ReportsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.Info,
-                                    contentDescription = "Academic Note",
+                                    contentDescription = "Wellbeing Methodology Note",
                                     tint = StitchPrimaryIndigo,
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(modifier = Modifier.size(8.dp))
                                 Text(
-                                    text = "Academic Evaluation Note",
+                                    text = "Wellbeing Methodology Note",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = TextWhitePrimary
@@ -202,7 +223,7 @@ fun ReportsScreen(
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "This report evaluates digital-wellbeing risk using transparent rule-based metrics. Downloaded PDF files are formatted for academic viva demonstration.",
+                                text = "This report estimates digital-wellbeing risk using transparent rule-based smartphone usage indicators processed locally on your device. It is an informational tool and does not constitute medical or clinical diagnosis.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMutedSecondary
                             )
@@ -226,18 +247,22 @@ fun ReportMetricRow(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = TextMutedSecondary
+            color = TextMutedSecondary,
+            modifier = Modifier.weight(1f)
         )
+        Spacer(modifier = Modifier.size(12.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Bold,
-            color = TextWhitePrimary
+            color = TextWhitePrimary,
+            maxLines = 1
         )
     }
 }

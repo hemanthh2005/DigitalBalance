@@ -4,12 +4,17 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -108,8 +113,7 @@ class RestrictionOverlayActivity : ComponentActivity() {
         VerificationProgress(
             accessState = AccessControlState.RESTRICTION_DISPLAYED,
             title = "Application Access Restricted",
-            statusMessage = "Checking authorized adult presence...",
-            challengeInstruction = "Please look toward the front camera.",
+            statusMessage = "Checking adult presence...",
             progressFraction = 0.05f,
             allowFallback = false
         )
@@ -256,12 +260,12 @@ class RestrictionOverlayActivity : ComponentActivity() {
     private fun startHeadlessCameraVerification() {
         if (isFinishing || isDestroyed) return
 
+        val camStartMs = SystemClock.elapsedRealtime()
         AppProtectionAccessibilityService.updateAccessState(AccessControlState.CAMERA_INITIALIZING)
         verificationProgressState = VerificationProgress(
             accessState = AccessControlState.CAMERA_INITIALIZING,
             title = "Application Access Restricted",
-            statusMessage = "Checking authorized adult presence...",
-            challengeInstruction = "Initializing on-device verification...",
+            statusMessage = "Checking adult presence...",
             progressFraction = 0.08f,
             allowFallback = false
         )
@@ -300,7 +304,17 @@ class RestrictionOverlayActivity : ComponentActivity() {
                         return@addListener
                     }
 
+                    val resolutionSelector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(640, 480),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+
                     val imageAnalysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(resolutionSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                         .also { analysis ->
@@ -314,6 +328,8 @@ class RestrictionOverlayActivity : ComponentActivity() {
                         imageAnalysis
                     )
                     isCameraActiveState = true
+                    val cameraInitMs = (SystemClock.elapsedRealtime() - camStartMs).coerceAtLeast(0L)
+                    Log.d("VERIFICATION_PERF", "cameraInitMs=$cameraInitMs")
                 } catch (_: Exception) {
                     onCameraUnavailableOrDenied(
                         "Camera could not start (possibly in use by another app). Try again or use Guardian PIN fallback."
@@ -335,7 +351,7 @@ class RestrictionOverlayActivity : ComponentActivity() {
                 hasHandledTerminalOutcome = true
                 stopCameraAnalysis()
                 lifecycleScope.launch {
-                    delay(450L)
+                    delay(150L)
                     authorizeAndLaunchProtectedApp()
                 }
             }

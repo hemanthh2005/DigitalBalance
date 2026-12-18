@@ -125,21 +125,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun checkAccessibilityPermission(): Boolean {
-        val expectedService = "${context.packageName}/${AppProtectionAccessibilityService::class.java.canonicalName}"
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-
-        val colonSplitter = TextUtils.SimpleStringSplitter(':')
-        colonSplitter.setString(enabledServices)
-        while (colonSplitter.hasNext()) {
-            val componentName = colonSplitter.next()
-            if (componentName.equals(expectedService, ignoreCase = true)) {
-                return true
-            }
-        }
-        return false
+        return AppProtectionAccessibilityService.isAccessibilitySettingEnabled(context)
     }
 
     private fun checkCameraPermission(): Boolean {

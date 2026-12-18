@@ -354,7 +354,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // About & Academic Viva Explanation Card
+            // About DigitalBalance Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
@@ -371,23 +371,42 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "About DigitalBalance Project",
+                            text = "About DigitalBalance",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = TextWhitePrimary
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "DigitalBalance is a digital-wellbeing and child-safety application designed to help users understand smartphone usage patterns, monitor behavioral indicators, and encourage healthier digital habits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextWhitePrimary
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Version 1.0.0\n" +
+                            "• Smart Screen-Time Monitoring\n" +
+                            "• Explainable Behavioral Risk Insights\n" +
+                            "• Intelligent Usage Recommendations\n" +
+                            "• Digital Wellbeing Reports & PDF Export\n" +
+                            "• Child Safety & Protected App Controls\n" +
+                            "• On-Device Camera-Assisted Verification\n" +
+                            "• Privacy-Conscious Local Data Processing",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMutedSecondary
+                    )
+
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "Final-Year BE Engineering Project\nVersion 1.0.0 (Build 2026)\n" +
-                                "• Explainable Rule-Based Behavioral Scoring Engine\n" +
-                                "• CameraX + ML Kit Liveness & On-Device Age-Band Verification\n" +
-                                "• AccessibilityService Single-Session Package Lock\n" +
-                                "• Native PDF Report Generator + MediaStore FileProvider",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMutedSecondary
+                        text = "Informational wellbeing tool only — does not perform clinical diagnosis, guarantee perfect age detection, or replace hardware biometric identity systems.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMutedSecondary.copy(alpha = 0.8f)
                     )
                 }
             }
@@ -489,7 +508,9 @@ fun PermissionItemRow(
                     text = if (isGranted) "Granted" else "Configure",
                     color = if (isGranted) StitchAccentEmerald else RiskHighColor,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

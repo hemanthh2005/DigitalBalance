@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
@@ -48,6 +50,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,23 +62,30 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import com.digitalbalance.app.ui.components.BottomNavBar
 import com.digitalbalance.app.ui.navigation.Screen
 import com.digitalbalance.app.ui.theme.DarkNavySurface
+import com.digitalbalance.app.ui.theme.RiskHighColor
+import com.digitalbalance.app.ui.theme.RiskModerateColor
 import com.digitalbalance.app.ui.theme.StitchAccentEmerald
 import com.digitalbalance.app.ui.theme.StitchAccentTeal
 import com.digitalbalance.app.ui.theme.StitchPrimaryIndigo
 import com.digitalbalance.app.ui.theme.TextMutedSecondary
 import com.digitalbalance.app.ui.theme.TextWhitePrimary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChildModeScreen(
     navController: NavController,
@@ -83,6 +93,17 @@ fun ChildModeScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshRuntimeStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var newPinText by remember { mutableStateOf("") }
 
@@ -112,13 +133,13 @@ fun ChildModeScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            // Header Row (Exact Stitch Layout)
+            // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
@@ -188,12 +209,41 @@ fun ChildModeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Card 1: Protection Active (Stitch Shield Card)
+            // Real Runtime Enforcement Status Derivation
+            val isFullyEnforcing = state.isChildModeEnabled && state.isAccessibilityEnabled
+            val (statusTitle, statusTag, statusAccent) = when {
+                !state.isChildModeEnabled -> Triple(
+                    "Protection Inactive",
+                    "CHILD MODE OFF",
+                    TextMutedSecondary
+                )
+                !state.isAccessibilityEnabled -> Triple(
+                    "Accessibility Disabled",
+                    "ACTION REQUIRED",
+                    RiskHighColor
+                )
+                !state.isAccessibilityServiceConnected -> Triple(
+                    "Service Binding...",
+                    "ACCESSIBILITY ENABLED",
+                    RiskModerateColor
+                )
+                else -> Triple(
+                    "Protection Active",
+                    "ACCESSIBILITY SERVICE ENABLED",
+                    StitchAccentTeal
+                )
+            }
+
+            // Card 1: Protection Status Card (Truthful Runtime State)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (state.isChildModeEnabled && !state.isAccessibilityEnabled) RiskHighColor.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.outline
+                )
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(
@@ -201,46 +251,54 @@ fun ChildModeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(StitchAccentTeal.copy(alpha = 0.15f)),
+                                    .background(statusAccent.copy(alpha = 0.15f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
                                     contentDescription = "Shield",
-                                    tint = StitchAccentTeal,
+                                    tint = statusAccent,
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (state.isChildModeEnabled) StitchAccentTeal else TextMutedSecondary)
+                                            .background(statusAccent)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (state.isChildModeEnabled) "Protection Active" else "Protection Inactive",
+                                        text = statusTitle,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = TextWhitePrimary
+                                        color = TextWhitePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
-                                    text = "SYSTEM HOOK BOUND",
+                                    text = statusTag,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = StitchAccentTeal
+                                    color = statusAccent,
+                                    maxLines = 1
                                 )
                             }
                         }
+
+                        Spacer(modifier = Modifier.width(8.dp))
 
                         StitchSwitch(
                             checked = state.isChildModeEnabled,
@@ -248,37 +306,51 @@ fun ChildModeScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(StitchAccentTeal)
+                    // Real system readiness pills
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RuntimeReadinessPill(
+                            label = if (state.isAccessibilityEnabled) "Accessibility: Enabled" else "Accessibility: Disabled",
+                            isReady = state.isAccessibilityEnabled
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(StitchAccentTeal)
+                        RuntimeReadinessPill(
+                            label = if (state.hasCameraPermission) "Camera: Granted" else "Camera: Denied",
+                            isReady = state.hasCameraPermission
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Service Daemon: DigitalBalance.AccessibilityService",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = StitchAccentTeal
+                        val verificationReady = state.hasCameraPermission || state.guardianPinSet
+                        RuntimeReadinessPill(
+                            label = if (verificationReady) "Verification: Ready" else "Verification: Incomplete",
+                            isReady = verificationReady
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     Text(
-                        text = if (state.isAccessibilityEnabled) {
-                            "Accessibility service is actively intercepting protected app launches. Interceptor triggers instantly on window hierarchy changes."
-                        } else {
-                            "Protection Requires Accessibility Permission. Enable Accessibility Service to enforce locks."
+                        text = "Service: AppProtectionAccessibilityService",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            !state.isAccessibilityEnabled ->
+                                "Accessibility Service is currently disabled in Android Settings. Protected applications cannot be intercepted until you enable DigitalBalance in Accessibility Settings."
+                            isFullyEnforcing ->
+                                "Accessibility Service is enabled and actively observing foreground transitions for selected protected apps." +
+                                    if (state.lastInterceptLatencyMs > 0L) " Last event check: ${state.lastInterceptLatencyMs} ms." else ""
+                            !state.isChildModeEnabled ->
+                                "Accessibility Service is enabled, but Child Mode toggle is currently switched off."
+                            else ->
+                                "Accessibility Service is enabled and waiting for Android binding. Re-toggle accessibility if binding delays."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMutedSecondary
@@ -292,9 +364,36 @@ fun ChildModeScreen(
                                 context.startActivity(intent)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = StitchPrimaryIndigo),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Enable Accessibility Permission", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Open Accessibility Settings",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (!state.hasCameraPermission) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = android.net.Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(intent)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = DarkNavySurface),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Grant Camera Permission in App Settings",
+                                fontWeight = FontWeight.SemiBold,
+                                color = StitchAccentTeal,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -302,7 +401,7 @@ fun ChildModeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Card 2: Protection Verification Method Card (2 STEPS MULTI-STAGE GATING)
+            // Card 2: Protection Verification Method Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
@@ -315,7 +414,10 @@ fun ChildModeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
@@ -339,13 +441,14 @@ fun ChildModeScreen(
                                     color = TextWhitePrimary
                                 )
                                 Text(
-                                    text = "MULTI-STAGE GATING",
+                                    text = "UNIFIED LOCK & VERIFICATION",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = TextMutedSecondary
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -360,7 +463,7 @@ fun ChildModeScreen(
                                     color = TextWhitePrimary
                                 )
                                 Text(
-                                    text = "STEPS",
+                                    text = "STAGES",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = TextMutedSecondary
@@ -371,7 +474,7 @@ fun ChildModeScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Step 1
+                    // Stage 1
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -399,18 +502,23 @@ fun ChildModeScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(imageVector = Icons.Default.Face, contentDescription = "Face", tint = StitchAccentTeal, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text(text = "Camera-Assisted Face Presence", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextWhitePrimary)
+                                        Text(text = "On-Device Adult/Child Check", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextWhitePrimary)
                                     }
-                                    Text(text = "Validates child vs guardian proximity on screen launch", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
+                                    Text(text = "Headless CameraX liveness & age-band check inside lock screen", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
                                 }
                             }
-                            Icon(imageVector = Icons.Default.CheckCircle, contentDescription = "Step 1 OK", tint = StitchAccentTeal, modifier = Modifier.size(20.dp))
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Camera status",
+                                tint = if (state.hasCameraPermission) StitchAccentTeal else RiskModerateColor,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Step 2
+                    // Stage 2
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -438,12 +546,22 @@ fun ChildModeScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(imageVector = Icons.Default.Pin, contentDescription = "PIN", tint = StitchPrimaryIndigo, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text(text = "Guardian PIN Authentication", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextWhitePrimary)
+                                        Text(
+                                            text = if (state.guardianPinSet) "Guardian PIN Fallback (Configured)" else "Guardian PIN Fallback (Not Set)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextWhitePrimary
+                                        )
                                     }
-                                    Text(text = "Biometric cryptographic fall-back required per launch", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
+                                    Text(text = "Salted PBKDF2 PIN fallback used when visual check is uncertain", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
                                 }
                             }
-                            Icon(imageVector = Icons.Default.Lock, contentDescription = "Step 2 Lock", tint = StitchPrimaryIndigo, modifier = Modifier.size(20.dp))
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "PIN status",
+                                tint = if (state.guardianPinSet) StitchPrimaryIndigo else RiskModerateColor,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
 
@@ -460,7 +578,7 @@ fun ChildModeScreen(
                             Icon(imageVector = Icons.Default.Info, contentDescription = "Note", tint = StitchPrimaryIndigo, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Protected applications require verification before access. Verification is required each time an app is launched.",
+                                text = "Confidently verified adults open protected apps directly. Children remain blocked, and authorization clears immediately on exit.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMutedSecondary
                             )
@@ -548,7 +666,7 @@ fun ChildModeScreen(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(imageVector = Icons.Default.ArrowForward, contentDescription = "Execute", tint = TextWhitePrimary, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Execute", tint = TextWhitePrimary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -562,6 +680,7 @@ fun ChildModeScreen(
                 placeholder = { Text("Search installed applications...", color = TextMutedSecondary) },
                 leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = "Search", tint = TextMutedSecondary) },
                 modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = StitchPrimaryIndigo,
@@ -579,10 +698,11 @@ fun ChildModeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Filter Chips (Stitch Chips: All 24 | Protected 3 | Unprotected 4)
-            Row(
+            // Filter Chips
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChipItem(
                     label = "All",
@@ -614,22 +734,25 @@ fun ChildModeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "DISCOVERED NATIVE APPS (${filteredList.size} TARGET VECTORS)",
+                    text = "INSTALLED APPS (${filteredList.size})",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = TextMutedSecondary
+                    color = TextMutedSecondary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1
                 )
                 Text(
                     text = "AUTOMATIC SYNC",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = StitchAccentTeal
+                    color = StitchAccentTeal,
+                    maxLines = 1
                 )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Discovered Apps List — Individual Cards per Application (Exact Stitch Layout)
+            // Discovered Apps List
             if (filteredList.isEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -671,13 +794,16 @@ fun ChildModeScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = app.appName,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = TextWhitePrimary
+                                            color = TextWhitePrimary,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         if (app.isProtected) {
                                             Spacer(modifier = Modifier.width(8.dp))
@@ -691,7 +817,9 @@ fun ChildModeScreen(
                                                     text = "ACTIVE",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = StitchAccentTeal
+                                                    color = StitchAccentTeal,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -700,16 +828,21 @@ fun ChildModeScreen(
                                     Text(
                                         text = app.category,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = TextMutedSecondary
+                                        color = TextMutedSecondary,
+                                        maxLines = 1
                                     )
                                     Text(
                                         text = app.packageName,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = FontFamily.Monospace,
-                                        color = TextMutedSecondary.copy(alpha = 0.7f)
+                                        color = TextMutedSecondary.copy(alpha = 0.7f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+
+                            Spacer(modifier = Modifier.width(10.dp))
 
                             StitchSwitch(
                                 checked = app.isProtected,
@@ -839,7 +972,9 @@ fun FilterChipItem(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
-                color = textColor
+                color = textColor,
+                maxLines = 1,
+                softWrap = false
             )
             Spacer(modifier = Modifier.width(6.dp))
             Box(
@@ -855,9 +990,34 @@ fun FilterChipItem(
                     text = count.toString(),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = textColor
+                    color = textColor,
+                    maxLines = 1
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RuntimeReadinessPill(
+    label: String,
+    isReady: Boolean
+) {
+    val bg = if (isReady) StitchAccentTeal.copy(alpha = 0.14f) else RiskModerateColor.copy(alpha = 0.16f)
+    val fg = if (isReady) StitchAccentTeal else RiskModerateColor
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }

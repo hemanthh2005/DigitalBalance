@@ -10,8 +10,9 @@ import java.util.TimeZone
 data class RawUsageEvent(
     val packageName: String,
     val appName: String,
-    val eventType: Int, // 1 = MOVE_TO_FOREGROUND, 2 = MOVE_TO_BACKGROUND, 3 = SCREEN_NON_INTERACTIVE
-    val timestampMs: Long
+    val eventType: Int, // 1 = MOVE_TO_FOREGROUND (RESUMED), 2 = PAUSED, 3 = SCREEN_NON_INTERACTIVE, 4 = ACTIVITY_STOPPED
+    val timestampMs: Long,
+    val className: String = ""
 )
 
 object SessionReconstructor {
@@ -19,6 +20,9 @@ object SessionReconstructor {
     const val EVENT_MOVE_TO_FOREGROUND = 1
     const val EVENT_MOVE_TO_BACKGROUND = 2
     const val EVENT_SCREEN_NON_INTERACTIVE = 3
+    const val EVENT_ACTIVITY_STOPPED = 4
+
+    private const val INTRA_APP_SWITCH_MERGE_GAP_MS = 1_500L
 
     private val defaultLauncherPackages = setOf(
         "com.google.android.apps.nexuslauncher",
@@ -26,15 +30,22 @@ object SessionReconstructor {
         "com.miui.home",
         "com.oppo.launcher",
         "com.vivo.launcher",
+        "com.bbk.launcher2",
         "com.oneplus.launcher",
         "com.android.launcher3"
     )
 
     /**
-     * Reconstructs raw usage events into clean session entities.
-     * Excludes launcher background time and DigitalBalance self-usage.
-     * Closes sessions on SCREEN_NON_INTERACTIVE / KEYGUARD_SHOWN.
-     * Handles midnight splitting seamlessly.
+     * Reconstructs raw Android UsageEvents into accurate foreground sessions.
+     *
+     * Fixes component-level tracking across internal multi-Activity apps (e.g., Instagram
+     * switching from MainActivity to Reels/ModalActivity): a delayed ACTIVITY_STOPPED from an
+     * older Activity no longer terminates the active foreground session of a newly resumed
+     * Activity in the same package.
+     *
+     * Excludes launcher idle time and DigitalBalance self-usage.
+     * Closes sessions on SCREEN_NON_INTERACTIVE / KEYGUARD_SHOWN / DEVICE_SHUTDOWN.
+     * Handles local calendar midnight splitting cleanly.
      */
     fun reconstructSessions(
         events: List<RawUsageEvent>,
@@ -44,126 +55,164 @@ object SessionReconstructor {
     ): List<SessionEntity> {
         val launcherPackages = defaultLauncherPackages + dynamicLaunchers
         val sortedEvents = events.sortedBy { it.timestampMs }
-        val activeSessions = mutableMapOf<String, RawUsageEvent>()
+
+        val activeComponentsByPkg = mutableMapOf<String, MutableSet<String>>()
+        val packageOpenStart = mutableMapOf<String, RawUsageEvent>()
         val resultSessions = mutableListOf<SessionEntity>()
 
         for (event in sortedEvents) {
             val pkg = event.packageName
-
-            // Log raw forensic event
-            val eventName = when (event.eventType) {
-                EVENT_MOVE_TO_FOREGROUND -> "ACTIVITY_RESUMED"
-                EVENT_MOVE_TO_BACKGROUND -> "ACTIVITY_PAUSED"
-                EVENT_SCREEN_NON_INTERACTIVE -> "SCREEN_NON_INTERACTIVE"
-                else -> "UNKNOWN_$event.eventType"
-            }
-            safeLog(
-                "DB_USAGE",
-                "[DB_USAGE_FORENSIC_EVENT] time=${event.timestampMs}, package=$pkg, event=$eventName, class=N/A"
-            )
-
-            // Skip self package and system/dynamic launcher idle time
             if (pkg.isNotBlank() && (pkg == selfPackageName || launcherPackages.contains(pkg))) {
                 continue
             }
 
+            val compKey = event.className.ifBlank { "__default__" }
+
             when (event.eventType) {
                 EVENT_MOVE_TO_FOREGROUND -> {
-                    // If previous session wasn't closed, close it first
-                    if (activeSessions.containsKey(pkg)) {
-                        val prevStart = activeSessions[pkg]!!
-                        val splitList = splitSessionAtMidnight(
-                            pkg = prevStart.packageName,
-                            appName = prevStart.appName,
-                            startTimeMs = prevStart.timestampMs,
-                            endTimeMs = event.timestampMs
-                        )
-                        resultSessions.addAll(splitList)
-                    }
-                    activeSessions[pkg] = event
-                }
-                EVENT_MOVE_TO_BACKGROUND -> {
-                    val startEvent = activeSessions.remove(pkg)
-                    if (startEvent != null && event.timestampMs > startEvent.timestampMs) {
-                        val splitList = splitSessionAtMidnight(
-                            pkg = startEvent.packageName,
-                            appName = startEvent.appName,
-                            startTimeMs = startEvent.timestampMs,
-                            endTimeMs = event.timestampMs
-                        )
-                        resultSessions.addAll(splitList)
-                    }
-                }
-                EVENT_SCREEN_NON_INTERACTIVE -> {
-                    // Device locked / screen turned off: close all active foreground sessions at this timestamp
-                    for ((activePkg, startEvent) in activeSessions) {
-                        if (event.timestampMs > startEvent.timestampMs) {
-                            val splitList = splitSessionAtMidnight(
-                                pkg = activePkg,
-                                appName = startEvent.appName,
-                                startTimeMs = startEvent.timestampMs,
-                                endTimeMs = event.timestampMs
+                    val activeComps = activeComponentsByPkg.getOrPut(pkg) { mutableSetOf() }
+
+                    if (compKey == "__default__" && activeComps.contains("__default__")) {
+                        // Legacy classless event stream: close prior unclosed start before reopening
+                        val prevStart = packageOpenStart.remove(pkg)
+                        if (prevStart != null && event.timestampMs > prevStart.timestampMs) {
+                            resultSessions.addAll(
+                                splitSessionAtMidnight(
+                                    pkg = prevStart.packageName,
+                                    appName = prevStart.appName,
+                                    startTimeMs = prevStart.timestampMs,
+                                    endTimeMs = event.timestampMs
+                                )
                             )
-                            resultSessions.addAll(splitList)
+                        }
+                        activeComps.clear()
+                    }
+
+                    val wasEmpty = activeComps.isEmpty()
+                    activeComps.add(compKey)
+                    if (wasEmpty) {
+                        packageOpenStart[pkg] = event
+                    }
+                }
+
+                EVENT_MOVE_TO_BACKGROUND -> {
+                    val activeComps = activeComponentsByPkg[pkg] ?: continue
+                    if (compKey == "__default__") {
+                        activeComps.clear()
+                    } else {
+                        activeComps.remove(compKey)
+                    }
+
+                    if (activeComps.isEmpty()) {
+                        activeComponentsByPkg.remove(pkg)
+                        val startEvent = packageOpenStart.remove(pkg)
+                        if (startEvent != null && event.timestampMs > startEvent.timestampMs) {
+                            resultSessions.addAll(
+                                splitSessionAtMidnight(
+                                    pkg = startEvent.packageName,
+                                    appName = startEvent.appName,
+                                    startTimeMs = startEvent.timestampMs,
+                                    endTimeMs = event.timestampMs
+                                )
+                            )
                         }
                     }
-                    activeSessions.clear()
+                }
+
+                EVENT_ACTIVITY_STOPPED -> {
+                    // Only close if this specific component was still considered foreground-active
+                    // and removing it leaves the package with zero active foreground components.
+                    val activeComps = activeComponentsByPkg[pkg] ?: continue
+                    if (compKey != "__default__") {
+                        val removed = activeComps.remove(compKey)
+                        if (!removed) continue
+                    } else {
+                        continue
+                    }
+
+                    if (activeComps.isEmpty()) {
+                        activeComponentsByPkg.remove(pkg)
+                        val startEvent = packageOpenStart.remove(pkg)
+                        if (startEvent != null && event.timestampMs > startEvent.timestampMs) {
+                            resultSessions.addAll(
+                                splitSessionAtMidnight(
+                                    pkg = startEvent.packageName,
+                                    appName = startEvent.appName,
+                                    startTimeMs = startEvent.timestampMs,
+                                    endTimeMs = event.timestampMs
+                                )
+                            )
+                        }
+                    }
+                }
+
+                EVENT_SCREEN_NON_INTERACTIVE -> {
+                    for ((activePkg, startEvent) in packageOpenStart) {
+                        if (event.timestampMs > startEvent.timestampMs) {
+                            resultSessions.addAll(
+                                splitSessionAtMidnight(
+                                    pkg = activePkg,
+                                    appName = startEvent.appName,
+                                    startTimeMs = startEvent.timestampMs,
+                                    endTimeMs = event.timestampMs
+                                )
+                            )
+                        }
+                    }
+                    packageOpenStart.clear()
+                    activeComponentsByPkg.clear()
                 }
             }
         }
 
-        // Handle open sessions that haven't received a foreground end event yet
-        for ((pkg, startEvent) in activeSessions) {
+        // Clip still-open foreground sessions at queryEndTimeMs
+        for ((pkg, startEvent) in packageOpenStart) {
             if (queryEndTimeMs > startEvent.timestampMs) {
-                val splitList = splitSessionAtMidnight(
-                    pkg = pkg,
-                    appName = startEvent.appName,
-                    startTimeMs = startEvent.timestampMs,
-                    endTimeMs = queryEndTimeMs
-                )
-                resultSessions.addAll(splitList)
-            }
-        }
-
-        // Log forensic session traces
-        for (session in resultSessions) {
-            val clippedNow = session.endTimeMs == queryEndTimeMs
-            safeLog(
-                "DB_USAGE",
-                "[DB_USAGE_FORENSIC] package=${session.packageName}, appName=${session.appName}, start=${session.startTimeMs}, end=${session.endTimeMs}, durationMs=${session.durationMs}, date=${session.date}, midnightSplit=${session.isMidnightSplit}, clippedNow=$clippedNow"
-            )
-        }
-
-        // Log forensic overlap analysis across all reconstructed sessions
-        for (i in resultSessions.indices) {
-            for (j in i + 1 until resultSessions.size) {
-                val s1 = resultSessions[i]
-                val s2 = resultSessions[j]
-                val overlapStart = maxOf(s1.startTimeMs, s2.startTimeMs)
-                val overlapEnd = minOf(s1.endTimeMs, s2.endTimeMs)
-                if (overlapEnd > overlapStart) {
-                    val overlapMs = overlapEnd - overlapStart
-                    safeLog(
-                        "DB_USAGE",
-                        "[DB_USAGE_FORENSIC_OVERLAP] package1=${s1.packageName}, package2=${s2.packageName}, overlapStart=$overlapStart, overlapEnd=$overlapEnd, overlapDurationMs=$overlapMs"
+                resultSessions.addAll(
+                    splitSessionAtMidnight(
+                        pkg = pkg,
+                        appName = startEvent.appName,
+                        startTimeMs = startEvent.timestampMs,
+                        endTimeMs = queryEndTimeMs
                     )
-                }
+                )
             }
         }
 
-        return resultSessions
-    }
-
-    private fun safeLog(tag: String, msg: String) {
-        try {
-            android.util.Log.d(tag, msg)
-        } catch (_: Throwable) {
-            println("[$tag] $msg")
-        }
+        return coalesceIntraAppTransitions(resultSessions)
     }
 
     /**
-     * Splits a session if it crosses one or more midnight boundaries (00:00:00).
+     * Merges back-to-back internal Activity transitions within the same package on the same
+     * calendar day when the inter-activity gap is <= 1.5s, summing exact active foreground durations
+     * without inflating session launch counts.
+     */
+    private fun coalesceIntraAppTransitions(sessions: List<SessionEntity>): List<SessionEntity> {
+        if (sessions.size <= 1) return sessions
+        val sorted = sessions.sortedWith(compareBy<SessionEntity> { it.date }.thenBy { it.packageName }.thenBy { it.startTimeMs })
+        val merged = mutableListOf<SessionEntity>()
+
+        for (current in sorted) {
+            val prev = merged.lastOrNull()
+            if (prev != null &&
+                prev.packageName == current.packageName &&
+                prev.date == current.date &&
+                (current.startTimeMs - prev.endTimeMs) in 0L..INTRA_APP_SWITCH_MERGE_GAP_MS
+            ) {
+                merged[merged.lastIndex] = prev.copy(
+                    endTimeMs = maxOf(prev.endTimeMs, current.endTimeMs),
+                    durationMs = prev.durationMs + current.durationMs,
+                    isMidnightSplit = prev.isMidnightSplit || current.isMidnightSplit
+                )
+            } else {
+                merged.add(current)
+            }
+        }
+        return merged.sortedBy { it.startTimeMs }
+    }
+
+    /**
+     * Splits a session if it crosses one or more local calendar midnight boundaries (00:00:00).
      */
     fun splitSessionAtMidnight(
         pkg: String,
@@ -180,7 +229,6 @@ object SessionReconstructor {
             val nextMidnight = getNextMidnightMs(currentStart)
 
             if (nextMidnight in (currentStart + 1)..endTimeMs) {
-                // Crosses midnight!
                 val duration = nextMidnight - currentStart
                 val dateStr = formatDate(currentStart)
                 sessions.add(
@@ -196,7 +244,6 @@ object SessionReconstructor {
                 )
                 currentStart = nextMidnight
             } else {
-                // Entire remaining session is within the same day
                 val duration = endTimeMs - currentStart
                 val dateStr = formatDate(currentStart)
                 sessions.add(
@@ -229,7 +276,9 @@ object SessionReconstructor {
     }
 
     fun formatDate(timeMs: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }
         return sdf.format(Date(timeMs))
     }
 }
