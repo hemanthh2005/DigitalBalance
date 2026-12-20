@@ -123,12 +123,14 @@ class RestrictionOverlayActivity : ComponentActivity() {
     private var pinErrorState by mutableStateOf<String?>(null)
     private var isVerifyingPinState by mutableStateOf(false)
     private var hasHandledTerminalOutcome = false
+    private var lockedAsConfirmedChildInSession = false
 
     @Volatile
     private var verificationSessionToken: Long = 0L
 
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
+    private var boundImageAnalysis: ImageAnalysis? = null
     private var verificationAnalyzer: UnifiedVerificationAnalyzer? = null
     private val pinRateLimiter by lazy {
         val prefs = getSharedPreferences("db_pin_security", MODE_PRIVATE)
@@ -151,9 +153,11 @@ class RestrictionOverlayActivity : ComponentActivity() {
             startHeadlessCameraVerification(verificationSessionToken, blockedPackageState.value)
         } else {
             onCameraUnavailableOrDenied(
+                expectedToken = verificationSessionToken,
+                expectedPackage = blockedPackageState.value,
                 permissionDenied = true,
                 initFailed = false,
-                message = "Camera permission is required for supplementary check. Enter Guardian PIN to unlock."
+                message = "Camera permission unavailable. Use Guardian PIN fallback or grant camera permission."
             )
         }
     }
@@ -188,9 +192,11 @@ class RestrictionOverlayActivity : ComponentActivity() {
                         isVerifyingPin = isVerifyingPinState,
                         onRetryClick = { retryVerification() },
                         onTogglePinFallback = {
-                            stopCameraAnalysis()
-                            showPinFallbackState = !showPinFallbackState
-                            pinErrorState = null
+                            if (!lockedAsConfirmedChildInSession) {
+                                stopCameraAnalysis()
+                                showPinFallbackState = !showPinFallbackState
+                                pinErrorState = null
+                            }
                         },
                         onPinChange = { updated ->
                             if (updated.length <= 8 && updated.all { it.isDigit() }) {
@@ -213,8 +219,10 @@ class RestrictionOverlayActivity : ComponentActivity() {
         setIntent(intent)
         val incomingPkg = intent.getStringExtra("BLOCKED_PACKAGE_NAME")
         if (!incomingPkg.isNullOrBlank() && incomingPkg != blockedPackageState.value) {
+            lockedAsConfirmedChildInSession = false
             updateBlockedPackage(incomingPkg)
-            retryVerification()
+            stopCameraAnalysis()
+            beginVerificationFlow()
         }
     }
 
@@ -245,6 +253,8 @@ class RestrictionOverlayActivity : ComponentActivity() {
     }
 
     private fun beginVerificationFlow() {
+        if (lockedAsConfirmedChildInSession) return
+
         verificationSessionToken++
         val sessionToken = verificationSessionToken
         val targetPackage = blockedPackageState.value
@@ -261,10 +271,12 @@ class RestrictionOverlayActivity : ComponentActivity() {
         } else {
             AppProtectionAccessibilityService.updateAccessState(AccessControlState.CAMERA_INITIALIZING)
             verificationProgressState = VerificationProgress(
+                sessionToken = sessionToken,
+                targetPackage = targetPackage,
                 accessState = AccessControlState.CAMERA_INITIALIZING,
-                title = "Guardian Authorization Required",
-                statusMessage = "Requesting camera access for supplementary check...",
-                challengeInstruction = "Camera frames stay in memory only. Guardian PIN can unlock anytime.",
+                title = "Application Access Restricted",
+                statusMessage = "Requesting camera access for verification...",
+                challengeInstruction = "Camera frames are processed in memory only.",
                 progressFraction = 0.05f,
                 allowFallback = true
             )
@@ -273,43 +285,48 @@ class RestrictionOverlayActivity : ComponentActivity() {
     }
 
     private fun retryVerification() {
+        // Never allow Retry to weaken a confirmed CHILD_DENIED block into a PIN fallback
+        if (lockedAsConfirmedChildInSession) return
         stopCameraAnalysis()
-        verificationAnalyzer?.reset()
         beginVerificationFlow()
     }
 
     private fun startHeadlessCameraVerification(expectedToken: Long, expectedPackage: String) {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || lockedAsConfirmedChildInSession) return
         if (expectedToken != verificationSessionToken || expectedPackage != blockedPackageState.value) return
 
         val camStartMs = SystemClock.elapsedRealtime()
         AppProtectionAccessibilityService.updateAccessState(AccessControlState.CAMERA_INITIALIZING)
         verificationProgressState = VerificationProgress(
+            sessionToken = expectedToken,
+            targetPackage = expectedPackage,
             accessState = AccessControlState.CAMERA_INITIALIZING,
             title = "Application Access Restricted",
-            statusMessage = "Guardian authorization required. Checking supplementary signals...",
+            statusMessage = "Checking authorized adult presence...",
             progressFraction = 0.08f,
-            allowFallback = true
+            allowFallback = false
         )
 
+        // Listener forwards each progress payload carrying its own sessionToken & targetPackage,
+        // eliminating stale closure bugs across retries.
         val analyzer = verificationAnalyzer ?: UnifiedVerificationAnalyzer(
             context = applicationContext,
             listener = object : UnifiedVerificationListener {
                 override fun onVerificationProgress(progress: VerificationProgress) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            handleAnalyzerProgress(progress, expectedToken, expectedPackage)
+                            handleAnalyzerProgress(progress)
                         }
                     }
                 }
             }
         ).also { verificationAnalyzer = it }
-        analyzer.reset()
+        analyzer.startNewSession(expectedToken, expectedPackage)
 
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener(
             {
-                if (isFinishing || isDestroyed) return@addListener
+                if (isFinishing || isDestroyed || lockedAsConfirmedChildInSession) return@addListener
                 if (expectedToken != verificationSessionToken || expectedPackage != blockedPackageState.value) {
                     return@addListener
                 }
@@ -324,10 +341,19 @@ class RestrictionOverlayActivity : ComponentActivity() {
                     }
                     if (!hasFrontCamera) {
                         onCameraUnavailableOrDenied(
+                            expectedToken = expectedToken,
+                            expectedPackage = expectedPackage,
                             permissionDenied = false,
                             initFailed = true,
-                            message = "Front camera unavailable. Enter Guardian PIN to unlock."
+                            message = "Front camera unavailable. Use Guardian PIN fallback."
                         )
+                        return@addListener
+                    }
+
+                    val existing = boundImageAnalysis
+                    if (existing != null && provider.isBound(existing)) {
+                        existing.setAnalyzer(cameraExecutor, analyzer)
+                        isCameraActiveState = true
                         return@addListener
                     }
 
@@ -354,14 +380,17 @@ class RestrictionOverlayActivity : ComponentActivity() {
                         CameraSelector.DEFAULT_FRONT_CAMERA,
                         imageAnalysis
                     )
+                    boundImageAnalysis = imageAnalysis
                     isCameraActiveState = true
                     val cameraInitMs = (SystemClock.elapsedRealtime() - camStartMs).coerceAtLeast(0L)
-                    Log.d("VERIFICATION_PERF", "cameraInitMs=$cameraInitMs")
+                    Log.d("VERIFICATION_PERF", "cameraInitMs=$cameraInitMs token=$expectedToken")
                 } catch (_: Exception) {
                     onCameraUnavailableOrDenied(
+                        expectedToken = expectedToken,
+                        expectedPackage = expectedPackage,
                         permissionDenied = false,
                         initFailed = true,
-                        message = "Camera failed to start. Enter Guardian PIN to unlock."
+                        message = "Camera initialization failed. Retry or use Guardian PIN fallback."
                     )
                 }
             },
@@ -369,50 +398,63 @@ class RestrictionOverlayActivity : ComponentActivity() {
         )
     }
 
-    private fun handleAnalyzerProgress(
-        progress: VerificationProgress,
-        expectedToken: Long,
-        expectedPackage: String
-    ) {
+    private fun handleAnalyzerProgress(progress: VerificationProgress) {
         if (hasHandledTerminalOutcome) return
-        if (expectedToken != verificationSessionToken || expectedPackage != blockedPackageState.value) {
+        if (progress.sessionToken != verificationSessionToken ||
+            progress.targetPackage != blockedPackageState.value
+        ) {
             return
         }
+        if (lockedAsConfirmedChildInSession) return
 
         verificationProgressState = progress
         AppProtectionAccessibilityService.updateAccessState(progress.accessState)
 
-        // Camera/ML outcomes NEVER emit ADULT_VERIFIED or auto-launch the protected application.
-        when (progress.accessState) {
-            AccessControlState.CHILD_DETECTED -> {
+        val decision = progress.verificationResult
+        when (decision?.finalDecision) {
+            com.digitalbalance.app.camera.FinalAccessDecision.ALLOW_PERMITTED_FACE -> {
                 hasHandledTerminalOutcome = true
+                stopCameraAnalysis()
+                authorizeFromPermittedFaceAndLaunch(
+                    targetPackage = progress.targetPackage,
+                    expectedToken = progress.sessionToken,
+                    verificationResult = decision
+                )
+            }
+
+            com.digitalbalance.app.camera.FinalAccessDecision.CHILD_DENIED -> {
+                hasHandledTerminalOutcome = true
+                lockedAsConfirmedChildInSession = true
+                showPinFallbackState = false
                 stopCameraAnalysis()
                 val appLabel = blockedAppLabelState.value
                 lifecycleScope.launch {
                     alertCoordinator.recordChildSafetyEvent(
                         title = "Child Access Blocked",
-                        message = "Access to $appLabel remained restricted after child age-band classification.",
+                        message = "Access to $appLabel was restricted by Child Safety Mode.",
                         postSystemNotification = true
                     )
                 }
             }
 
-            AccessControlState.VERIFICATION_FAILED -> {
+            com.digitalbalance.app.camera.FinalAccessDecision.SPOOF_DENIED -> {
+                hasHandledTerminalOutcome = true
+                showPinFallbackState = false
+                stopCameraAnalysis()
+                val appLabel = blockedAppLabelState.value
+                lifecycleScope.launch {
+                    alertCoordinator.recordChildSafetyEvent(
+                        title = "Spoof Attempt Blocked",
+                        message = "Presentation attack blocked while attempting to open $appLabel.",
+                        postSystemNotification = true
+                    )
+                }
+            }
+
+            com.digitalbalance.app.camera.FinalAccessDecision.UNCERTAIN_REQUIRE_PIN,
+            com.digitalbalance.app.camera.FinalAccessDecision.SESSION_INVALID_DENY -> {
                 hasHandledTerminalOutcome = true
                 stopCameraAnalysis()
-                if (progress.autoExpandPin && progress.allowFallback) {
-                    showPinFallbackState = true
-                }
-                if (progress.verificationResult?.finalDecision == com.digitalbalance.app.camera.FinalAccessDecision.DENY_SPOOF) {
-                    val appLabel = blockedAppLabelState.value
-                    lifecycleScope.launch {
-                        alertCoordinator.recordChildSafetyEvent(
-                            title = "Spoof Attempt Blocked",
-                            message = "Presentation attack blocked while attempting to open $appLabel.",
-                            postSystemNotification = true
-                        )
-                    }
-                }
             }
 
             else -> Unit
@@ -420,16 +462,22 @@ class RestrictionOverlayActivity : ComponentActivity() {
     }
 
     private fun onCameraUnavailableOrDenied(
+        expectedToken: Long,
+        expectedPackage: String,
         permissionDenied: Boolean,
         initFailed: Boolean,
         message: String
     ) {
+        if (expectedToken != verificationSessionToken || expectedPackage != blockedPackageState.value) return
+        if (lockedAsConfirmedChildInSession) return
+
         stopCameraAnalysis()
         hasHandledTerminalOutcome = true
-        val decision = com.digitalbalance.app.camera.VerificationDecisionEngine.evaluate(
-            com.digitalbalance.app.camera.VerificationDecisionInput(
+        val decision = com.digitalbalance.app.camera.VerificationDecisionEngine.evaluateFaceVerification(
+            com.digitalbalance.app.camera.FaceVerificationDecisionInput(
                 facePresent = false,
-                guardianAuthorized = false,
+                sessionIsCurrent = true,
+                packageMatches = true,
                 cameraPermissionDenied = permissionDenied,
                 cameraInitFailed = initFailed,
                 cameraOrModelError = message
@@ -438,25 +486,37 @@ class RestrictionOverlayActivity : ComponentActivity() {
         Log.i(
             "ACCESS_CONTROL_DIAG",
             "face=${decision.faceDetectionResult} pad=${decision.livenessResult} " +
-                "ageBand=${decision.ageBand} guardianAuth=${decision.guardianAuthorizationState} " +
+                "ageBand=${decision.ageBand} authMethod=${decision.authorizationMethod} " +
                 "decision=${decision.finalDecision} reason=${decision.reason}"
         )
         AppProtectionAccessibilityService.updateAccessState(AccessControlState.VERIFICATION_FAILED)
         verificationProgressState = VerificationProgress(
+            sessionToken = expectedToken,
+            targetPackage = expectedPackage,
             accessState = AccessControlState.VERIFICATION_FAILED,
-            title = "Guardian Authorization Required",
+            title = "Unable to Verify Presence",
             statusMessage = message,
             progressFraction = 0f,
             allowFallback = true,
-            autoExpandPin = true,
             verificationResult = decision
         )
-        showPinFallbackState = true
     }
 
     private fun verifyGuardianPinFallback() {
         val capturedToken = verificationSessionToken
         val targetPackage = blockedPackageState.value
+        val currentResult = verificationProgressState.verificationResult
+        val priorDecision = currentResult?.finalDecision
+
+        // Strictly forbid PIN fallback if current launch is a confirmed child or spoof block
+        if (lockedAsConfirmedChildInSession ||
+            priorDecision == com.digitalbalance.app.camera.FinalAccessDecision.CHILD_DENIED ||
+            priorDecision == com.digitalbalance.app.camera.FinalAccessDecision.SPOOF_DENIED
+        ) {
+            showPinFallbackState = false
+            pinInputState = ""
+            return
+        }
 
         val lockoutSeconds = pinRateLimiter.getRemainingLockoutSeconds()
         if (lockoutSeconds > 0L) {
@@ -476,7 +536,7 @@ class RestrictionOverlayActivity : ComponentActivity() {
         lifecycleScope.launch {
             val isValid = childSafetyRepository.verifyGuardianPin(pin)
             isVerifyingPinState = false
-            if (isFinishing || isDestroyed) return@launch
+            if (isFinishing || isDestroyed || lockedAsConfirmedChildInSession) return@launch
             if (capturedToken != verificationSessionToken || targetPackage != blockedPackageState.value) {
                 return@launch
             }
@@ -484,10 +544,11 @@ class RestrictionOverlayActivity : ComponentActivity() {
             if (isValid) {
                 pinRateLimiter.recordSuccess()
                 pinInputState = ""
-                authorizeAndLaunchProtectedApp(
+                authorizeFromGuardianPinAndLaunch(
                     targetPackage = targetPackage,
                     expectedToken = capturedToken,
-                    guardianVerified = true
+                    priorDecision = priorDecision,
+                    lastMlResult = currentResult
                 )
             } else {
                 pinInputState = ""
@@ -499,71 +560,116 @@ class RestrictionOverlayActivity : ComponentActivity() {
                 }
                 Log.i(
                     "ACCESS_CONTROL_DIAG",
-                    "guardianAuth=NONE decision=REQUIRE_FALLBACK_PIN reason=Incorrect Guardian PIN"
+                    "authMethod=NONE decision=UNCERTAIN_REQUIRE_PIN reason=Incorrect Guardian PIN"
                 )
             }
         }
     }
 
-    private fun authorizeAndLaunchProtectedApp(
+    private fun authorizeFromPermittedFaceAndLaunch(
         targetPackage: String,
         expectedToken: Long,
-        guardianVerified: Boolean
+        verificationResult: com.digitalbalance.app.camera.VerificationResult
     ) {
-        if (!guardianVerified ||
-            expectedToken != verificationSessionToken ||
+        if (expectedToken != verificationSessionToken ||
             targetPackage != blockedPackageState.value ||
+            lockedAsConfirmedChildInSession ||
             isFinishing ||
             isDestroyed
         ) {
             return
         }
 
-        stopCameraAnalysis()
-        val session = AppProtectionAccessibilityService.authorizePackageByGuardian(
+        val session = AppProtectionAccessibilityService.authorizePackageFromPermittedFaceVerification(
             packageName = targetPackage,
-            guardianVerified = true
+            verificationResult = verificationResult,
+            expectedSessionToken = expectedToken,
+            currentSessionToken = verificationSessionToken
         ) ?: return
 
-        val lastMlResult = verificationProgressState.verificationResult
-        val decision = com.digitalbalance.app.camera.VerificationDecisionEngine.evaluate(
-            com.digitalbalance.app.camera.VerificationDecisionInput(
-                facePresent = lastMlResult?.facePresent ?: false,
-                faceQualitySuitable = lastMlResult?.faceQualityPassed ?: false,
-                faceDetectionResult = lastMlResult?.faceDetectionResult ?: "PIN_ONLY",
-                ageBand = lastMlResult?.ageBand ?: com.digitalbalance.app.camera.AgeBandCategory.UNCERTAIN,
-                ageConfidence = lastMlResult?.ageConfidence ?: 0f,
-                predictedMedianAgeYears = lastMlResult?.predictedMedianAgeYears,
-                livenessResult = lastMlResult?.livenessResult ?: com.digitalbalance.app.camera.PadLivenessResult.UNCERTAIN,
-                livenessConfidence = lastMlResult?.livenessConfidence ?: 0f,
-                guardianAuthorized = true,
-                guardianAuthorizationState = com.digitalbalance.app.camera.GuardianAuthorizationState.ACTIVE,
-                authorizationExpiresAtMs = session.expiresAtMs
-            )
+        Log.i(
+            "ACCESS_CONTROL_DIAG",
+            "face=${verificationResult.faceDetectionResult} pad=${verificationResult.livenessResult} " +
+                "ageBand=${verificationResult.ageBand} predictedAge=${verificationResult.predictedMedianAgeYears ?: -1f} " +
+                "ageConf=${verificationResult.ageConfidence} authMethod=${session.authorizationMethod} " +
+                "expiresAtMs=${session.expiresAtMs} decision=${verificationResult.finalDecision} " +
+                "reason=${verificationResult.reason}"
         )
-        if (decision.finalDecision != com.digitalbalance.app.camera.FinalAccessDecision.ALLOW) {
-            AppProtectionAccessibilityService.clearAuthorization()
+
+        verificationProgressState = VerificationProgress(
+            sessionToken = expectedToken,
+            targetPackage = targetPackage,
+            accessState = AccessControlState.ADULT_VERIFIED,
+            title = "Verification Successful",
+            statusMessage = "Access granted.",
+            progressFraction = 1f,
+            allowFallback = false,
+            verificationResult = verificationResult.copy(authorizationExpiresAtMs = session.expiresAtMs)
+        )
+
+        launchAuthorizedPackageAndFinish(targetPackage)
+    }
+
+    private fun authorizeFromGuardianPinAndLaunch(
+        targetPackage: String,
+        expectedToken: Long,
+        priorDecision: com.digitalbalance.app.camera.FinalAccessDecision?,
+        lastMlResult: com.digitalbalance.app.camera.VerificationResult?
+    ) {
+        if (expectedToken != verificationSessionToken ||
+            targetPackage != blockedPackageState.value ||
+            lockedAsConfirmedChildInSession ||
+            isFinishing ||
+            isDestroyed
+        ) {
             return
         }
+
+        val decision = com.digitalbalance.app.camera.VerificationDecisionEngine.evaluateGuardianPinFallback(
+            com.digitalbalance.app.camera.GuardianPinDecisionInput(
+                pinVerified = true,
+                rateLimited = false,
+                priorDecision = priorDecision,
+                sessionIsCurrent = true,
+                packageMatches = true,
+                lastMlResult = lastMlResult
+            )
+        )
+        if (decision.finalDecision != com.digitalbalance.app.camera.FinalAccessDecision.ALLOW_GUARDIAN_PIN) {
+            return
+        }
+
+        val session = AppProtectionAccessibilityService.authorizePackageFromGuardianPin(
+            packageName = targetPackage,
+            pinVerified = true,
+            rateLimited = false,
+            priorDecision = priorDecision
+        ) ?: return
 
         Log.i(
             "ACCESS_CONTROL_DIAG",
             "face=${decision.faceDetectionResult} pad=${decision.livenessResult} " +
-                "ageBand=${decision.ageBand} predictedAge=${decision.predictedMedianAgeYears ?: -1f} " +
-                "ageConf=${decision.ageConfidence} guardianAuth=${decision.guardianAuthorizationState} " +
+                "ageBand=${decision.ageBand} authMethod=${session.authorizationMethod} " +
                 "expiresAtMs=${session.expiresAtMs} decision=${decision.finalDecision} " +
                 "reason=${decision.reason}"
         )
 
         verificationProgressState = VerificationProgress(
+            sessionToken = expectedToken,
+            targetPackage = targetPackage,
             accessState = AccessControlState.ADULT_VERIFIED,
-            title = "Guardian Authorization Granted",
-            statusMessage = "Access granted for limited session.",
+            title = "Guardian PIN Verified",
+            statusMessage = "Access granted.",
             progressFraction = 1f,
             allowFallback = false,
-            verificationResult = decision
+            verificationResult = decision.copy(authorizationExpiresAtMs = session.expiresAtMs)
         )
 
+        launchAuthorizedPackageAndFinish(targetPackage)
+    }
+
+    private fun launchAuthorizedPackageAndFinish(targetPackage: String) {
+        stopCameraAnalysis()
         val launchIntent = packageManager.getLaunchIntentForPackage(targetPackage)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -575,6 +681,8 @@ class RestrictionOverlayActivity : ComponentActivity() {
 
     private fun stopCameraAnalysis() {
         isCameraActiveState = false
+        boundImageAnalysis?.clearAnalyzer()
+        boundImageAnalysis = null
         try {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {
@@ -768,8 +876,8 @@ private fun UnifiedRestrictionContent(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Retry verification on Child Blocked or Uncertain/Failed outcomes
-        if (isFailed || isChildBlocked) {
+        // Retry verification ONLY on uncertain/failed outcomes (never on confirmed CHILD block)
+        if (isFailed && !isChildBlocked) {
             Button(
                 onClick = onRetryClick,
                 modifier = Modifier
@@ -793,7 +901,7 @@ private fun UnifiedRestrictionContent(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // Guardian PIN Fallback (ONLY on uncertain/camera-error outcomes; never for verified CHILD)
+        // Guardian PIN Fallback (ONLY on uncertain/camera-error outcomes; never for confirmed CHILD or SPOOF)
         if (progress.allowFallback && !isChildBlocked && !isAdultVerified) {
             TextButton(onClick = onTogglePinFallback) {
                 Icon(
@@ -804,13 +912,7 @@ private fun UnifiedRestrictionContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (showPinFallback) {
-                        "Hide Guardian PIN"
-                    } else if (progress.autoExpandPin) {
-                        "Enter Guardian PIN"
-                    } else {
-                        "Use Guardian PIN Authorization"
-                    },
+                    text = if (showPinFallback) "Hide Guardian PIN Fallback" else "Use Guardian PIN Fallback",
                     color = StitchCyanTeal,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
@@ -827,7 +929,7 @@ private fun UnifiedRestrictionContent(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "Guardian PIN Authorization",
+                            text = "Guardian PIN Fallback",
                             color = TextWhitePrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold

@@ -23,28 +23,36 @@ data class AgeBandAssessment(
 )
 
 /**
- * Conservative multi-frame age-band classifier aligned to policy:
- * - CHILD (0–14): prioritized minimal Child False Acceptance Rate.
- *   Because UTKFace regression exhibits adult skew and upward variance on pediatric faces,
- *   predictions with median < [CHILD_MEDIAN_THRESHOLD] (18.0f) and childFrameRatio >= 0.70
- *   (frames < 19.0f) classify as [AgeBandCategory.CHILD_0_TO_14].
- * - PERMITTED AGE BAND (15+): median >= [PERMITTED_MEDIAN_THRESHOLD] (25.0f), min frame >= 21.0f,
- *   and stdDev <= 4.5f -> [AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS] (requires PAD LIVE).
- * - UNCERTAIN: [18.0f, 25.0f) ambiguous zone, low dip < 21.0f, or noisy variance > 4.5f ->
- *   [AgeBandCategory.UNCERTAIN], never auto-grants access (routes to Guardian PIN fallback).
+ * Multi-frame age-band classifier enforcing Part 2 outlier & variation safeguards:
  *
- * Does NOT claim legal adulthood or bypass PAD liveness.
+ * - Never classifies someone as PERMITTED merely because an average/median is high:
+ *   any single frame dropping below [PERMITTED_MIN_FRAME_THRESHOLD] (20.5f) or wide spread
+ *   ([maxAge - minAge] > [MAX_RANGE_SPREAD] or [stdDev] > [MAX_STD_DEV]) prevents PERMITTED.
+ * - Does NOT discard low child predictions when another frame jumps high:
+ *   - Clear pediatric consensus (median < [CHILD_MEDIAN_THRESHOLD] AND majority child frames)
+ *     or majority strong child frames (`>= 60%` frames `< 16.5f` with median `< 19.5f`) -> CHILD (0–14).
+ *   - Mixed child + high-adult outliers -> UNCERTAIN (requires Guardian PIN fallback).
+ * - PERMITTED (15+ age band) ONLY when median >= 24.5f, 25th-percentile >= 22.5f,
+ *   min frame >= 20.5f, range spread <= 9.0f, and stdDev <= 4.0f.
+ *
+ * NOTE: `model_age_nonq.tflite` was trained on UTKFace continuous regression (`age / 116`).
+ * This classifier conservatively aggregates raw outputs but cannot alone overcome fundamental
+ * UTKFace dataset bias on young faces; see `MODEL_LICENSE.txt` for full evaluation limits.
  */
 class AgeBandClassifier(
     private val requiredSamples: Int = DEFAULT_REQUIRED_SAMPLES
 ) {
     companion object {
         const val DEFAULT_REQUIRED_SAMPLES = 5
-        const val PERMITTED_MEDIAN_THRESHOLD = 25.0f
-        const val PERMITTED_MIN_FRAME_THRESHOLD = 21.0f
+        const val PERMITTED_MEDIAN_THRESHOLD = 24.5f
+        const val PERMITTED_MEAN_THRESHOLD = 24.0f
+        const val PERMITTED_Q25_THRESHOLD = 22.5f
+        const val PERMITTED_MIN_FRAME_THRESHOLD = 20.5f
         const val CHILD_MEDIAN_THRESHOLD = 18.0f
         const val CHILD_UPPER_FRAME_THRESHOLD = 19.0f
-        const val MAX_STD_DEV = 4.5f
+        const val STRONG_CHILD_FRAME_THRESHOLD = 16.5f
+        const val MAX_STD_DEV = 4.0f
+        const val MAX_RANGE_SPREAD = 9.0f
         const val MIN_VALID_AGE = 0.5f
         const val MAX_VALID_AGE = 116.0f
     }
@@ -110,6 +118,9 @@ class AgeBandClassifier(
         }
         val minAge = sorted.first()
         val maxAge = sorted.last()
+        val spread = maxAge - minAge
+        val q25Index = (sorted.size / 4).coerceAtMost(sorted.lastIndex)
+        val q25 = sorted[q25Index]
 
         val mean = window.average().toFloat()
         val variance = window.map { (it - mean) * (it - mean) }.average().toFloat()
@@ -117,27 +128,16 @@ class AgeBandClassifier(
 
         val childFrameCount = window.count { it < CHILD_UPPER_FRAME_THRESHOLD }
         val childFrameRatio = childFrameCount.toFloat() / window.size.toFloat()
+        val strongChildCount = window.count { it < STRONG_CHILD_FRAME_THRESHOLD }
 
-        if (stdDev > MAX_STD_DEV) {
-            return AgeBandAssessment(
-                outcome = AgeBandOutcome.UNCERTAIN,
-                ageBand = AgeBandCategory.UNCERTAIN,
-                confidence = 0.25f,
-                medianEstimatedAge = median,
-                minEstimatedAge = minAge,
-                maxEstimatedAge = maxAge,
-                stdDev = stdDev,
-                childFrameRatio = childFrameRatio,
-                sampleCount = window.size,
-                reason = "High variance across frames; age classification confidence insufficient."
-            )
-        }
-
-        val stabilityBonus = (1f - (stdDev / MAX_STD_DEV)).coerceIn(0f, 1f) * 0.20f
-
-        if (median < CHILD_MEDIAN_THRESHOLD && childFrameRatio >= 0.70f) {
+        // Child consensus check runs BEFORE rejecting high spread so one noisy high outlier
+        // frame does NOT discard clear majority child predictions.
+        if ((median < CHILD_MEDIAN_THRESHOLD && childFrameRatio >= 0.70f) ||
+            (strongChildCount * 5 >= window.size * 3 && median < 19.5f)
+        ) {
             val marginFactor = ((CHILD_MEDIAN_THRESHOLD - median) / 7.5f).coerceIn(0f, 1f)
-            val conf = (0.72f + marginFactor * 0.16f + stabilityBonus * 0.6f).coerceIn(0f, 0.99f)
+            val ratioBonus = (childFrameRatio - 0.5f).coerceIn(0f, 0.5f) * 0.25f
+            val conf = (0.72f + marginFactor * 0.16f + ratioBonus).coerceIn(0f, 0.99f)
             return AgeBandAssessment(
                 outcome = AgeBandOutcome.CHILD,
                 ageBand = AgeBandCategory.CHILD_0_TO_14,
@@ -148,11 +148,36 @@ class AgeBandClassifier(
                 stdDev = stdDev,
                 childFrameRatio = childFrameRatio,
                 sampleCount = window.size,
-                reason = "Consistent child age band (0-14) detected across live frames."
+                reason = "Consistent child age band (0-14) evidence across frames."
             )
         }
 
-        if (median >= PERMITTED_MEDIAN_THRESHOLD && minAge >= PERMITTED_MIN_FRAME_THRESHOLD) {
+        // High frame variance, wide min/max spread, or ANY child-range outlier frame -> UNCERTAIN
+        if (stdDev > MAX_STD_DEV || spread > MAX_RANGE_SPREAD || childFrameCount > 0) {
+            return AgeBandAssessment(
+                outcome = AgeBandOutcome.UNCERTAIN,
+                ageBand = AgeBandCategory.UNCERTAIN,
+                confidence = 0.25f,
+                medianEstimatedAge = median,
+                minEstimatedAge = minAge,
+                maxEstimatedAge = maxAge,
+                stdDev = stdDev,
+                childFrameRatio = childFrameRatio,
+                sampleCount = window.size,
+                reason = when {
+                    childFrameCount > 0 -> "Mixed frames include low child-range prediction; auto-unlock prevented."
+                    else -> "High variance across frames (stdDev/spread exceeded); age classification uncertain."
+                }
+            )
+        }
+
+        val stabilityBonus = (1f - (stdDev / MAX_STD_DEV)).coerceIn(0f, 1f) * 0.20f
+
+        if (median >= PERMITTED_MEDIAN_THRESHOLD &&
+            mean >= PERMITTED_MEAN_THRESHOLD &&
+            q25 >= PERMITTED_Q25_THRESHOLD &&
+            minAge >= PERMITTED_MIN_FRAME_THRESHOLD
+        ) {
             val marginFactor = ((median - PERMITTED_MEDIAN_THRESHOLD) / 8.0f).coerceIn(0f, 1f)
             val conf = (0.68f + marginFactor * 0.20f + stabilityBonus * 0.6f).coerceIn(0f, 0.99f)
             return AgeBandAssessment(
@@ -165,7 +190,7 @@ class AgeBandClassifier(
                 stdDev = stdDev,
                 childFrameRatio = childFrameRatio,
                 sampleCount = window.size,
-                reason = "Validated 15+ permitted age band across consistent frames."
+                reason = "Validated 15+ permitted age band with low variation across all frames."
             )
         }
 
@@ -179,7 +204,7 @@ class AgeBandClassifier(
             stdDev = stdDev,
             childFrameRatio = childFrameRatio,
             sampleCount = window.size,
-            reason = "Uncertain age-band estimate; guardian confirmation required."
+            reason = "Uncertain age-band estimate; Guardian PIN fallback required."
         )
     }
 }

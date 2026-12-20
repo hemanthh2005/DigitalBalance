@@ -1,6 +1,11 @@
 package com.digitalbalance.app.services.accessibility
 
+import com.digitalbalance.app.camera.AgeBandCategory
+import com.digitalbalance.app.camera.AuthorizationMethod
+import com.digitalbalance.app.camera.FinalAccessDecision
 import com.digitalbalance.app.camera.GuardianAuthorizationState
+import com.digitalbalance.app.camera.PadLivenessResult
+import com.digitalbalance.app.camera.VerificationResult
 
 /**
  * Explicit access-control states for Child Safety enforcement and verification.
@@ -29,7 +34,7 @@ enum class ForegroundDecision {
 data class AuthorizationSession(
     val sessionId: Long,
     val packageName: String,
-    val grantedByGuardian: Boolean,
+    val authorizationMethod: AuthorizationMethod,
     val grantedAtMs: Long,
     val expiresAtMs: Long,
     val sessionEntered: Boolean
@@ -38,19 +43,23 @@ data class AuthorizationSession(
 data class AuthorizationStatusSnapshot(
     val state: GuardianAuthorizationState,
     val authorizedPackage: String?,
+    val authorizationMethod: AuthorizationMethod,
     val expiresAtMs: Long?,
     val remainingMs: Long
 )
 
 /**
- * Thread-safe, strictly bounded, guardian-authorized access-control session manager.
+ * Thread-safe, package-scoped, strictly bounded access-control session manager.
  *
  * Security Guarantees:
- * - Only explicit guardian-verified calls (`guardianVerified == true`) can create an active session.
- * - Strictly scoped to one package and one bounded session TTL ([defaultSessionTtlMs]).
- * - Immediately revoked upon expiration (`now >= expiresAtMs`), leaving the app (Home / another app /
- *   DigitalBalance), screen-off, protection toggle/unprotect changes, or process death/reboot.
- * - No cross-package authorization leakage and no permanent whitelisting.
+ * - Supports ONLY two explicit, evidence-verified authorization entry points:
+ *   1. [authorizePackageFromPermittedFaceVerification] — requires valid, current-session
+ *      [FinalAccessDecision.ALLOW_PERMITTED_FACE] with `LIVE` PAD and `PERMITTED_AGE_BAND_15_PLUS`.
+ *   2. [authorizePackageFromGuardianPin] — requires verified PBKDF2 Guardian PIN, non-rate-limited,
+ *      and NOT bypassing a confirmed [FinalAccessDecision.CHILD_DENIED] or [FinalAccessDecision.SPOOF_DENIED].
+ * - Enforces bounded session TTL ([defaultSessionTtlMs]) and launch handoff timeout ([PENDING_HANDOFF_TIMEOUT_MS]).
+ * - Immediately revoked upon expiration, leaving the protected app, switching apps, screen-off,
+ *   shutdown, Child Mode or protected-app toggle, or process restart.
  */
 class AccessControlManager(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
@@ -80,44 +89,71 @@ class AccessControlManager(
     }
 
     /**
-     * Grants a bounded session ONLY when [guardianVerified] is true.
-     * Unverified callers fail closed, clearing any session and returning null.
+     * Explicit automatic authorization path following a valid PERMITTED (15+) + LIVE PAD
+     * face-verification decision matching the active session token and target package.
      */
-    fun authorizePackageByGuardian(
+    fun authorizePackageFromPermittedFaceVerification(
         packageName: String,
-        guardianVerified: Boolean,
+        verificationResult: VerificationResult,
+        expectedSessionToken: Long,
+        currentSessionToken: Long,
         sessionTtlMs: Long = defaultSessionTtlMs
     ): AuthorizationSession? {
         synchronized(lock) {
-            if (!guardianVerified || packageName.isBlank() || sessionTtlMs <= 0L) {
+            val validEvidence = packageName.isNotBlank() &&
+                sessionTtlMs > 0L &&
+                expectedSessionToken > 0L &&
+                expectedSessionToken == currentSessionToken &&
+                verificationResult.sessionIsCurrent &&
+                verificationResult.packageMatches &&
+                verificationResult.finalDecision == FinalAccessDecision.ALLOW_PERMITTED_FACE &&
+                verificationResult.facePresent &&
+                verificationResult.faceQualityPassed &&
+                verificationResult.livenessResult == PadLivenessResult.LIVE &&
+                verificationResult.ageBand == AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS
+
+            if (!validEvidence) {
                 revokeInternal(GuardianAuthorizationState.REVOKED)
                 return null
             }
-            val now = clockMs()
-            val session = AuthorizationSession(
-                sessionId = nextSessionId++,
+
+            return createBoundedSessionLocked(
                 packageName = packageName,
-                grantedByGuardian = true,
-                grantedAtMs = now,
-                expiresAtMs = now + sessionTtlMs,
-                sessionEntered = false
+                method = AuthorizationMethod.LIVE_PERMITTED_FACE_VERIFICATION,
+                sessionTtlMs = sessionTtlMs
             )
-            activeSession = session
-            lastTerminalReasonState = GuardianAuthorizationState.ACTIVE
-            currentState = AccessControlState.ACCESS_GRANTED
-            return session
         }
     }
 
     /**
-     * Legacy helper constrained to fail closed unless [guardianVerified] is explicitly true.
+     * Explicit fallback authorization path following a verified PBKDF2 Guardian PIN check
+     * for inconclusive/uncertain sessions. Strictly rejects bypass of confirmed CHILD_DENIED or SPOOF_DENIED.
      */
-    fun authorizePackageTemporarily(
+    fun authorizePackageFromGuardianPin(
         packageName: String,
-        guardianVerified: Boolean = false,
+        pinVerified: Boolean,
+        rateLimited: Boolean,
+        priorDecision: FinalAccessDecision?,
         sessionTtlMs: Long = defaultSessionTtlMs
-    ): Boolean {
-        return authorizePackageByGuardian(packageName, guardianVerified, sessionTtlMs) != null
+    ): AuthorizationSession? {
+        synchronized(lock) {
+            if (!pinVerified ||
+                rateLimited ||
+                packageName.isBlank() ||
+                sessionTtlMs <= 0L ||
+                priorDecision == FinalAccessDecision.CHILD_DENIED ||
+                priorDecision == FinalAccessDecision.SPOOF_DENIED
+            ) {
+                revokeInternal(GuardianAuthorizationState.REVOKED)
+                return null
+            }
+
+            return createBoundedSessionLocked(
+                packageName = packageName,
+                method = AuthorizationMethod.GUARDIAN_PIN_FALLBACK,
+                sessionTtlMs = sessionTtlMs
+            )
+        }
     }
 
     fun clearAuthorization() {
@@ -147,10 +183,9 @@ class AccessControlManager(
             lastProtectedPackages = protectedPackages
 
             val session = activeSession ?: return
-            // Revoke authorization when Child Protection Mode toggles off/on or protection state
-            // of the authorized package is modified.
             val toggledMode = prevEnabled != null && prevEnabled != childModeEnabled
-            val pkgRemovedOrAdded = prevProtected.contains(session.packageName) != protectedPackages.contains(session.packageName)
+            val pkgRemovedOrAdded = prevEnabled != null &&
+                (prevProtected.contains(session.packageName) != protectedPackages.contains(session.packageName))
             if (!childModeEnabled || toggledMode || pkgRemovedOrAdded) {
                 revokeInternal(GuardianAuthorizationState.REVOKED)
             }
@@ -168,7 +203,9 @@ class AccessControlManager(
         synchronized(lock) {
             expireIfNeededLocked(clockMs())
             val session = activeSession ?: return false
-            return session.grantedByGuardian && session.packageName == packageName && session.sessionEntered
+            return session.authorizationMethod != AuthorizationMethod.NONE &&
+                session.packageName == packageName &&
+                session.sessionEntered
         }
     }
 
@@ -181,15 +218,17 @@ class AccessControlManager(
                 return AuthorizationStatusSnapshot(
                     state = lastTerminalReasonState,
                     authorizedPackage = null,
+                    authorizationMethod = AuthorizationMethod.NONE,
                     expiresAtMs = null,
                     remainingMs = 0L
                 )
             }
-            if (!session.grantedByGuardian) {
+            if (session.authorizationMethod == AuthorizationMethod.NONE) {
                 revokeInternal(GuardianAuthorizationState.REVOKED)
                 return AuthorizationStatusSnapshot(
                     state = GuardianAuthorizationState.REVOKED,
                     authorizedPackage = null,
+                    authorizationMethod = AuthorizationMethod.NONE,
                     expiresAtMs = null,
                     remainingMs = 0L
                 )
@@ -198,6 +237,7 @@ class AccessControlManager(
                 return AuthorizationStatusSnapshot(
                     state = GuardianAuthorizationState.WRONG_PACKAGE,
                     authorizedPackage = session.packageName,
+                    authorizationMethod = session.authorizationMethod,
                     expiresAtMs = session.expiresAtMs,
                     remainingMs = (session.expiresAtMs - now).coerceAtLeast(0L)
                 )
@@ -205,6 +245,7 @@ class AccessControlManager(
             return AuthorizationStatusSnapshot(
                 state = GuardianAuthorizationState.ACTIVE,
                 authorizedPackage = session.packageName,
+                authorizationMethod = session.authorizationMethod,
                 expiresAtMs = session.expiresAtMs,
                 remainingMs = (session.expiresAtMs - now).coerceAtLeast(0L)
             )
@@ -248,7 +289,7 @@ class AccessControlManager(
 
             val session = activeSession
             if (session != null && packageName == session.packageName) {
-                if (!session.grantedByGuardian || now >= session.expiresAtMs) {
+                if (session.authorizationMethod == AuthorizationMethod.NONE || now >= session.expiresAtMs) {
                     revokeInternal(
                         if (now >= session.expiresAtMs) GuardianAuthorizationState.EXPIRED
                         else GuardianAuthorizationState.REVOKED
@@ -265,13 +306,32 @@ class AccessControlManager(
                 return ForegroundDecision.ALLOW_AUTHORIZED
             }
 
-            // Switching to ANY other app immediately revokes prior package authorization
             if (session != null) {
                 revokeInternal(GuardianAuthorizationState.WRONG_PACKAGE)
             }
 
             return ForegroundDecision.EVALUATE_PROTECTION
         }
+    }
+
+    private fun createBoundedSessionLocked(
+        packageName: String,
+        method: AuthorizationMethod,
+        sessionTtlMs: Long
+    ): AuthorizationSession {
+        val now = clockMs()
+        val session = AuthorizationSession(
+            sessionId = nextSessionId++,
+            packageName = packageName,
+            authorizationMethod = method,
+            grantedAtMs = now,
+            expiresAtMs = now + sessionTtlMs,
+            sessionEntered = false
+        )
+        activeSession = session
+        lastTerminalReasonState = GuardianAuthorizationState.ACTIVE
+        currentState = AccessControlState.ACCESS_GRANTED
+        return session
     }
 
     private fun expireIfNeededLocked(now: Long) {

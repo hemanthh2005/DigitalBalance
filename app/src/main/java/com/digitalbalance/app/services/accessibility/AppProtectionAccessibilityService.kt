@@ -110,14 +110,18 @@ class AppProtectionAccessibilityService : AccessibilityService() {
         var lastInterceptLatencyMs: Long = 0L
             private set
 
-        fun authorizePackageByGuardian(
+        fun authorizePackageFromPermittedFaceVerification(
             packageName: String,
-            guardianVerified: Boolean,
+            verificationResult: com.digitalbalance.app.camera.VerificationResult,
+            expectedSessionToken: Long,
+            currentSessionToken: Long,
             sessionTtlMs: Long = AccessControlManager.DEFAULT_SESSION_TTL_MS
         ): AuthorizationSession? {
-            val session = accessControlManager.authorizePackageByGuardian(
+            val session = accessControlManager.authorizePackageFromPermittedFaceVerification(
                 packageName = packageName,
-                guardianVerified = guardianVerified,
+                verificationResult = verificationResult,
+                expectedSessionToken = expectedSessionToken,
+                currentSessionToken = currentSessionToken,
                 sessionTtlMs = sessionTtlMs
             )
             if (session != null) {
@@ -126,13 +130,24 @@ class AppProtectionAccessibilityService : AccessibilityService() {
             return session
         }
 
-        @Deprecated("Use authorizePackageByGuardian with explicit guardian verification")
-        fun authorizePackageTemporarily(
+        fun authorizePackageFromGuardianPin(
             packageName: String,
-            @Suppress("UNUSED_PARAMETER") durationMinutes: Int = 1,
-            guardianVerified: Boolean = false
-        ): Boolean {
-            return authorizePackageByGuardian(packageName, guardianVerified = guardianVerified) != null
+            pinVerified: Boolean,
+            rateLimited: Boolean,
+            priorDecision: com.digitalbalance.app.camera.FinalAccessDecision?,
+            sessionTtlMs: Long = AccessControlManager.DEFAULT_SESSION_TTL_MS
+        ): AuthorizationSession? {
+            val session = accessControlManager.authorizePackageFromGuardianPin(
+                packageName = packageName,
+                pinVerified = pinVerified,
+                rateLimited = rateLimited,
+                priorDecision = priorDecision,
+                sessionTtlMs = sessionTtlMs
+            )
+            if (session != null) {
+                activeServiceInstance?.scheduleSessionExpiryCheck(session.packageName, session.expiresAtMs)
+            }
+            return session
         }
 
         fun clearAuthorization() {
