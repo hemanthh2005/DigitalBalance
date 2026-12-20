@@ -11,16 +11,48 @@ import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pure integer rectangle for unit-testing UTKFace square alignment without Android Rect dependency.
+ */
+data class CropBox(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
+}
+
+/**
+ * Non-PII per-frame diagnostic metrics emitted by [TfliteAgeEstimator.estimateAgeWithDiagnostics].
+ */
+data class AgeFrameDiagnostic(
+    val rawOutput: Float?,
+    val predictedAgeYears: Float?,
+    val cropWidth: Int,
+    val cropHeight: Int,
+    val cropAspectRatio: Float,
+    val inputMin: Float,
+    val inputMax: Float,
+    val meanR: Float,
+    val meanG: Float,
+    val meanB: Float,
+    val meanLuma: Float,
+    val qualityRejectionReason: String?,
+    val inferenceMs: Long
+)
 
 /**
  * On-device TensorFlow Lite age estimation wrapper for `model_age_nonq.tflite` (MIT License).
  *
- * Input: [1, 200, 200, 3] RGB floats normalized to [0f, 1f].
- * Output: [1, 1] scalar normalized to (0, 1], scaled by 116f -> estimated age in years.
- *
- * Crop contract:
- * - Tight UTKFace-aligned crop matching upstream `Age-Gender_Estimation_TF-Android`
- *   (no +20% margin expansion that previously shrunk pediatric faces out of distribution).
+ * Verified model contract (`Age_Estimation_(W1).ipynb`):
+ * - Input tensor: `float32[1, 200, 200, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
+ * - Output tensor: `float32[1, 1]` scalar scaled by `116.0f` -> apparent years
+ * - Training images: `UTKFace` (`utkface_aligned_cropped` 1:1 square portraits including forehead & chin)
  *
  * Privacy guarantee:
  * - All cropped bitmaps live strictly in volatile RAM during single-frame inference and are
@@ -31,8 +63,14 @@ class TfliteAgeEstimator(context: Context) {
     companion object {
         private const val TAG = "VERIFICATION_PERF"
         private const val MODEL_ASSET_NAME = "model_age_nonq.tflite"
-        private const val INPUT_SIZE = 200
-        private const val OUTPUT_SCALE_YEARS = 116f
+        const val INPUT_SIZE = 200
+        const val OUTPUT_SCALE_YEARS = 116f
+
+        private const val UTKFACE_SQUARE_EXPANSION = 1.18f
+        private const val UTKFACE_FOREHEAD_SHIFT_RATIO = 0.06f
+        const val MIN_MEAN_LUMA = 0.14f
+        const val MAX_MEAN_LUMA = 0.90f
+        const val MIN_DYNAMIC_RANGE = 0.15f
 
         private val interpreterLock = Any()
 
@@ -43,12 +81,48 @@ class TfliteAgeEstimator(context: Context) {
         var lastModelInitMs: Long = 0L
             private set
 
-        /**
-         * Pre-loads the TFLite age model interpreter once per process so protected-app launch
-         * verification does not incur cold model-loading latency.
-         */
         fun warmUp(context: Context) {
             getOrCreateInterpreter(context.applicationContext)
+        }
+
+        /**
+         * Computes a 1:1 aspect-preserving square crop centered around the face and slightly
+         * shifted upward toward the forehead/hairline to match UTKFace aligned portrait framing
+         * instead of squeezing a tall rectangular ML Kit face box directly into 200x200.
+         */
+        fun computeUtkFaceAlignedSquareCrop(
+            boxLeft: Int,
+            boxTop: Int,
+            boxRight: Int,
+            boxBottom: Int,
+            imageWidth: Int,
+            imageHeight: Int
+        ): CropBox? {
+            if (imageWidth < 24 || imageHeight < 24) return null
+            val boxW = (boxRight - boxLeft).coerceAtLeast(1)
+            val boxH = (boxBottom - boxTop).coerceAtLeast(1)
+            if (boxW < 16 || boxH < 16) return null
+
+            val maxSquareSide = min(imageWidth, imageHeight)
+            val side = (max(boxW, boxH) * UTKFACE_SQUARE_EXPANSION)
+                .toInt()
+                .coerceIn(24, maxSquareSide)
+
+            val centerX = boxLeft + boxW * 0.5f
+            val centerY = boxTop + boxH * 0.5f - (boxH * UTKFACE_FOREHEAD_SHIFT_RATIO)
+
+            var left = (centerX - side * 0.5f).toInt()
+            var top = (centerY - side * 0.5f).toInt()
+
+            if (left < 0) left = 0
+            if (top < 0) top = 0
+            if (left + side > imageWidth) left = (imageWidth - side).coerceAtLeast(0)
+            if (top + side > imageHeight) top = (imageHeight - side).coerceAtLeast(0)
+
+            val right = (left + side).coerceAtMost(imageWidth)
+            val bottom = (top + side).coerceAtMost(imageHeight)
+            if ((right - left) < 24 || (bottom - top) < 24) return null
+            return CropBox(left = left, top = top, right = right, bottom = bottom)
         }
 
         private fun getOrCreateInterpreter(appContext: Context): Interpreter? {
@@ -96,51 +170,175 @@ class TfliteAgeEstimator(context: Context) {
         getOrCreateInterpreter(appContext)
     }
 
-    /**
-     * Estimates apparent age from a tightly cropped face region within [uprightBitmap].
-     * Does NOT retain references to [uprightBitmap].
-     */
     fun estimateAge(uprightBitmap: Bitmap, faceBoundingBox: Rect): Float? {
-        val activeInterpreter = getOrCreateInterpreter(appContext) ?: return null
+        return estimateAgeWithDiagnostics(uprightBitmap, faceBoundingBox).predictedAgeYears
+    }
 
-        // Tight UTKFace-aligned bounding box (matching upstream reference preprocessing)
-        val left = faceBoundingBox.left.coerceIn(0, uprightBitmap.width - 1)
-        val top = faceBoundingBox.top.coerceIn(0, uprightBitmap.height - 1)
-        val right = faceBoundingBox.right.coerceIn(left + 1, uprightBitmap.width)
-        val bottom = faceBoundingBox.bottom.coerceIn(top + 1, uprightBitmap.height)
+    /**
+     * Performs UTKFace-aligned square crop + exposure/contrast quality gate + TFLite FP32 inference,
+     * returning scalar diagnostics alongside the predicted age (without retaining any bitmap).
+     */
+    fun estimateAgeWithDiagnostics(
+        uprightBitmap: Bitmap,
+        faceBoundingBox: Rect
+    ): AgeFrameDiagnostic {
+        val crop = computeUtkFaceAlignedSquareCrop(
+            boxLeft = faceBoundingBox.left,
+            boxTop = faceBoundingBox.top,
+            boxRight = faceBoundingBox.right,
+            boxBottom = faceBoundingBox.bottom,
+            imageWidth = uprightBitmap.width,
+            imageHeight = uprightBitmap.height
+        ) ?: return AgeFrameDiagnostic(
+            rawOutput = null,
+            predictedAgeYears = null,
+            cropWidth = 0,
+            cropHeight = 0,
+            cropAspectRatio = 0f,
+            inputMin = 0f,
+            inputMax = 0f,
+            meanR = 0f,
+            meanG = 0f,
+            meanB = 0f,
+            meanLuma = 0f,
+            qualityRejectionReason = "CROP_TOO_SMALL",
+            inferenceMs = 0L
+        )
 
-        val cropWidth = right - left
-        val cropHeight = bottom - top
-        if (cropWidth < 24 || cropHeight < 24) return null
+        val cropW = crop.width
+        val cropH = crop.height
+        val aspect = cropW.toFloat() / cropH.coerceAtLeast(1).toFloat()
+
+        val activeInterpreter = getOrCreateInterpreter(appContext) ?: return AgeFrameDiagnostic(
+            rawOutput = null,
+            predictedAgeYears = null,
+            cropWidth = cropW,
+            cropHeight = cropH,
+            cropAspectRatio = aspect,
+            inputMin = 0f,
+            inputMax = 0f,
+            meanR = 0f,
+            meanG = 0f,
+            meanB = 0f,
+            meanLuma = 0f,
+            qualityRejectionReason = "INTERPRETER_UNAVAILABLE",
+            inferenceMs = 0L
+        )
 
         val inferStartMs = SystemClock.elapsedRealtime()
         var cropped: Bitmap? = null
         var resized: Bitmap? = null
         return try {
-            cropped = Bitmap.createBitmap(uprightBitmap, left, top, cropWidth, cropHeight)
+            cropped = Bitmap.createBitmap(uprightBitmap, crop.left, crop.top, cropW, cropH)
             resized = Bitmap.createScaledBitmap(cropped, INPUT_SIZE, INPUT_SIZE, true)
 
             resized.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
             inputBuffer.rewind()
+
+            var minVal = Float.POSITIVE_INFINITY
+            var maxVal = Float.NEGATIVE_INFINITY
+            var sumR = 0.0
+            var sumG = 0.0
+            var sumB = 0.0
+
             for (pixel in pixels) {
                 val r = ((pixel shr 16) and 0xFF) / 255.0f
                 val g = ((pixel shr 8) and 0xFF) / 255.0f
                 val b = (pixel and 0xFF) / 255.0f
+
+                if (r < minVal) minVal = r
+                if (g < minVal) minVal = g
+                if (b < minVal) minVal = b
+                if (r > maxVal) maxVal = r
+                if (g > maxVal) maxVal = g
+                if (b > maxVal) maxVal = b
+
+                sumR += r
+                sumG += g
+                sumB += b
+
                 inputBuffer.putFloat(r)
                 inputBuffer.putFloat(g)
                 inputBuffer.putFloat(b)
             }
             inputBuffer.rewind()
 
+            val n = pixels.size.toDouble()
+            val meanR = (sumR / n).toFloat()
+            val meanG = (sumG / n).toFloat()
+            val meanB = (sumB / n).toFloat()
+            val meanLuma = 0.299f * meanR + 0.587f * meanG + 0.114f * meanB
+            val dynamicRange = (maxVal - minVal).coerceAtLeast(0f)
+
+            val qualityIssue = when {
+                meanLuma < MIN_MEAN_LUMA -> "LOW_LIGHT_TOO_DARK"
+                meanLuma > MAX_MEAN_LUMA -> "OVEREXPOSED_WASHED_OUT"
+                dynamicRange < MIN_DYNAMIC_RANGE -> "LOW_CONTRAST_FLAT"
+                else -> null
+            }
+            if (qualityIssue != null) {
+                return AgeFrameDiagnostic(
+                    rawOutput = null,
+                    predictedAgeYears = null,
+                    cropWidth = cropW,
+                    cropHeight = cropH,
+                    cropAspectRatio = aspect,
+                    inputMin = minVal,
+                    inputMax = maxVal,
+                    meanR = meanR,
+                    meanG = meanG,
+                    meanB = meanB,
+                    meanLuma = meanLuma,
+                    qualityRejectionReason = qualityIssue,
+                    inferenceMs = 0L
+                )
+            }
+
             val output = Array(1) { FloatArray(1) }
             synchronized(interpreterLock) {
                 activeInterpreter.run(inputBuffer, output)
             }
-            lastInferenceMs = (SystemClock.elapsedRealtime() - inferStartMs).coerceAtLeast(0L)
-            val estimatedAge = output[0][0] * OUTPUT_SCALE_YEARS
-            if (estimatedAge.isNaN() || estimatedAge.isInfinite()) null else estimatedAge
+            val durationMs = (SystemClock.elapsedRealtime() - inferStartMs).coerceAtLeast(0L)
+            lastInferenceMs = durationMs
+
+            val rawScalar = output[0][0]
+            val estimatedAge = if (rawScalar.isNaN() || rawScalar.isInfinite()) {
+                null
+            } else {
+                rawScalar * OUTPUT_SCALE_YEARS
+            }
+
+            AgeFrameDiagnostic(
+                rawOutput = if (rawScalar.isNaN() || rawScalar.isInfinite()) null else rawScalar,
+                predictedAgeYears = estimatedAge,
+                cropWidth = cropW,
+                cropHeight = cropH,
+                cropAspectRatio = aspect,
+                inputMin = minVal,
+                inputMax = maxVal,
+                meanR = meanR,
+                meanG = meanG,
+                meanB = meanB,
+                meanLuma = meanLuma,
+                qualityRejectionReason = if (estimatedAge == null) "INVALID_TFLITE_OUTPUT" else null,
+                inferenceMs = durationMs
+            )
         } catch (_: Exception) {
-            null
+            AgeFrameDiagnostic(
+                rawOutput = null,
+                predictedAgeYears = null,
+                cropWidth = cropW,
+                cropHeight = cropH,
+                cropAspectRatio = aspect,
+                inputMin = 0f,
+                inputMax = 0f,
+                meanR = 0f,
+                meanG = 0f,
+                meanB = 0f,
+                meanLuma = 0f,
+                qualityRejectionReason = "INFERENCE_EXCEPTION",
+                inferenceMs = 0L
+            )
         } finally {
             if (resized != null && resized !== cropped) resized.recycle()
             cropped?.recycle()

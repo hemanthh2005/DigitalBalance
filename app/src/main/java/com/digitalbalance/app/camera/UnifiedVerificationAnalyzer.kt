@@ -15,6 +15,7 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import java.util.Locale
 import kotlin.math.abs
 
 data class VerificationProgress(
@@ -33,12 +34,12 @@ interface UnifiedVerificationListener {
 
 /**
  * Headless 3-stage verification analyzer separating:
- * A. Face detection & framing/pose quality gate (ML Kit Face Detection)
+ * A. Face detection & framing/pose/lighting quality gate (ML Kit Face Detection)
  * B. Multi-scale neural Presentation Attack Detection (MiniFASNet 2.7x + 4.0x via [TflitePadDetector])
- * C. Conservative FP32 age-band estimation (`model_age_nonq.tflite` via [TfliteAgeEstimator])
+ * C. Conservative FP32 UTKFace-square-aligned age-band estimation (`model_age_nonq.tflite`)
  *
- * PAD and age-band collection execute concurrently on each quality single-face frame, and all
- * outputs are arbitrated exclusively by [VerificationDecisionEngine].
+ * Emits non-PII scalar diagnostics under Logcat tag `AGE_MODEL_DIAGNOSTICS` without ever storing
+ * facial frames, crops, or biometric embeddings.
  */
 class UnifiedVerificationAnalyzer(
     context: Context,
@@ -47,6 +48,7 @@ class UnifiedVerificationAnalyzer(
 
     companion object {
         private const val TAG = "VERIFICATION_PERF"
+        private const val TAG_AGE_DIAG = "AGE_MODEL_DIAGNOSTICS"
         private const val FRAME_INTERVAL_MS = 100L
         private const val SESSION_TIMEOUT_MS = 5_000L
         private const val MIN_FACE_WIDTH_RATIO = 0.20f
@@ -81,10 +83,13 @@ class UnifiedVerificationAnalyzer(
     private var padInferCount = 0
     private var totalAgeInferMs = 0L
     private var ageInferCount = 0
+    private var diagnosticFrameIndex = 0
+    private var lastQualityRejectLogMs = 0L
 
     private var lastPadEval: PadEvaluation? = null
     private var lastAgeAssessment: AgeBandAssessment? = null
     private var lastKnownFacePresent: Boolean = false
+    private var lastFaceQualitySuitable: Boolean = false
 
     fun reset() {
         isTerminalState = false
@@ -97,11 +102,15 @@ class UnifiedVerificationAnalyzer(
         padInferCount = 0
         totalAgeInferMs = 0L
         ageInferCount = 0
+        diagnosticFrameIndex = 0
+        lastQualityRejectLogMs = 0L
         lastPadEval = null
         lastAgeAssessment = null
         lastKnownFacePresent = false
+        lastFaceQualitySuitable = false
         padAggregator.reset()
         ageClassifier.reset()
+        Log.i(TAG_AGE_DIAG, "SessionReset: model=model_age_nonq.tflite tensor=[1,200,200,3] requiredSamples=${AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES}")
         listener.onVerificationProgress(
             VerificationProgress(
                 accessState = AccessControlState.LIVE_PERSON_CHECK,
@@ -147,7 +156,7 @@ class UnifiedVerificationAnalyzer(
             emitTerminalDecision(
                 VerificationDecisionInput(
                     facePresent = lastKnownFacePresent,
-                    faceQualitySuitable = lastKnownFacePresent,
+                    faceQualitySuitable = lastKnownFacePresent && lastFaceQualitySuitable,
                     ageBand = ageBand,
                     ageConfidence = ageConf,
                     predictedMedianAgeYears = lastAgeAssessment?.medianEstimatedAge,
@@ -218,6 +227,7 @@ class UnifiedVerificationAnalyzer(
     ) {
         if (faces.isEmpty()) {
             lastKnownFacePresent = false
+            lastFaceQualitySuitable = false
             padAggregator.reset()
             ageClassifier.reset()
             lastPadEval = null
@@ -235,6 +245,7 @@ class UnifiedVerificationAnalyzer(
 
         if (faces.size > 1) {
             lastKnownFacePresent = false
+            lastFaceQualitySuitable = false
             padAggregator.reset()
             ageClassifier.reset()
             lastPadEval = null
@@ -258,7 +269,14 @@ class UnifiedVerificationAnalyzer(
 
         val safeW = imageWidth.coerceAtLeast(1).toFloat()
         val widthRatio = face.boundingBox.width() / safeW
+        val yaw = face.headEulerAngleY
+        val roll = face.headEulerAngleZ
+        val leftEye = face.leftEyeOpenProbability ?: -1f
+        val rightEye = face.rightEyeOpenProbability ?: -1f
+
         if (widthRatio < MIN_FACE_WIDTH_RATIO) {
+            lastFaceQualitySuitable = false
+            logRejectedFrame("FACE_TOO_SMALL", widthRatio, yaw, roll, leftEye, rightEye, null, nowMs)
             listener.onVerificationProgress(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
@@ -270,13 +288,13 @@ class UnifiedVerificationAnalyzer(
             return
         }
 
-        val leftEye = face.leftEyeOpenProbability ?: -1f
-        val rightEye = face.rightEyeOpenProbability ?: -1f
-        if (abs(face.headEulerAngleY) > MAX_HEAD_YAW_DEG ||
-            abs(face.headEulerAngleZ) > MAX_HEAD_ROLL_DEG ||
+        if (abs(yaw) > MAX_HEAD_YAW_DEG ||
+            abs(roll) > MAX_HEAD_ROLL_DEG ||
             leftEye < MIN_EYE_OPEN_PROB ||
             rightEye < MIN_EYE_OPEN_PROB
         ) {
+            lastFaceQualitySuitable = false
+            logRejectedFrame("POSE_OR_EYES_UNSUITABLE", widthRatio, yaw, roll, leftEye, rightEye, null, nowMs)
             listener.onVerificationProgress(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
@@ -290,7 +308,7 @@ class UnifiedVerificationAnalyzer(
 
         if (uprightBitmap == null) return
 
-        // 1. Run dual-scale MiniFASNet Presentation Attack Detection
+        // 1. Run dual-scale MiniFASNet Presentation Attack Detection (preserved unmodified)
         val padInference = padDetector.detectSpoof(uprightBitmap, face.boundingBox)
         if (padInference != null) {
             totalPadInferMs += padInference.inferenceMs
@@ -301,6 +319,7 @@ class UnifiedVerificationAnalyzer(
 
         // Immediate spoof termination regardless of apparent age
         if (padEval.isTerminal && padEval.status == PadLivenessResult.SPOOF_PRINT_OR_REPLAY) {
+            lastFaceQualitySuitable = true
             emitTerminalDecision(
                 VerificationDecisionInput(
                     facePresent = true,
@@ -316,12 +335,66 @@ class UnifiedVerificationAnalyzer(
             return
         }
 
-        // 2. Run FP32 UTKFace tight-crop Age-Band estimation concurrently
-        val predictedAge = ageEstimator.estimateAge(uprightBitmap, face.boundingBox)?.also {
-            totalAgeInferMs += ageEstimator.lastInferenceMs
-            ageInferCount++
+        // 2. Run FP32 UTKFace square-aligned Age-Band estimation with scalar diagnostics
+        val ageDiag = ageEstimator.estimateAgeWithDiagnostics(uprightBitmap, face.boundingBox)
+        if (ageDiag.qualityRejectionReason != null || ageDiag.predictedAgeYears == null) {
+            lastFaceQualitySuitable = false
+            logRejectedFrame(
+                reason = ageDiag.qualityRejectionReason ?: "AGE_UNAVAILABLE",
+                widthRatio = widthRatio,
+                yaw = yaw,
+                roll = roll,
+                leftEye = leftEye,
+                rightEye = rightEye,
+                luma = ageDiag.meanLuma,
+                nowMs = nowMs
+            )
+            listener.onVerificationProgress(
+                VerificationProgress(
+                    accessState = AccessControlState.LIVE_PERSON_CHECK,
+                    title = "Application Access Restricted",
+                    statusMessage = "Adjust lighting and look directly toward the screen.",
+                    progressFraction = (padEval.progressFraction * 0.45f + 0.12f).coerceIn(0.12f, 0.60f)
+                )
+            )
+            return
         }
-        val ageAssessment = ageClassifier.addSampleAndEvaluate(predictedAge)
+
+        lastFaceQualitySuitable = true
+        totalAgeInferMs += ageDiag.inferenceMs
+        ageInferCount++
+        diagnosticFrameIndex++
+
+        Log.i(
+            TAG_AGE_DIAG,
+            String.format(
+                Locale.US,
+                "Frame %d: predictedAge=%.2f rawOutput=%.5f quality=PASS widthRatio=%.3f yaw=%.1f roll=%.1f " +
+                    "eyes=(%.2f,%.2f) crop=%dx%d(aspect=%.2f) tensor=[1,200,200,3] inMin=%.3f inMax=%.3f " +
+                    "meanRGB=(%.3f,%.3f,%.3f) luma=%.3f padLive=%.3f inferMs=%d",
+                diagnosticFrameIndex,
+                ageDiag.predictedAgeYears,
+                ageDiag.rawOutput ?: -1f,
+                widthRatio,
+                yaw,
+                roll,
+                leftEye,
+                rightEye,
+                ageDiag.cropWidth,
+                ageDiag.cropHeight,
+                ageDiag.cropAspectRatio,
+                ageDiag.inputMin,
+                ageDiag.inputMax,
+                ageDiag.meanR,
+                ageDiag.meanG,
+                ageDiag.meanB,
+                ageDiag.meanLuma,
+                padInference?.liveScore ?: -1f,
+                ageDiag.inferenceMs
+            )
+        )
+
+        val ageAssessment = ageClassifier.addSampleAndEvaluate(ageDiag.predictedAgeYears)
         lastAgeAssessment = ageAssessment
 
         // Terminal decision when PAD is resolved AND AgeBandClassifier has a non-collecting verdict
@@ -358,11 +431,41 @@ class UnifiedVerificationAnalyzer(
         )
     }
 
+    private fun logRejectedFrame(
+        reason: String,
+        widthRatio: Float,
+        yaw: Float,
+        roll: Float,
+        leftEye: Float,
+        rightEye: Float,
+        luma: Float?,
+        nowMs: Long
+    ) {
+        if (nowMs - lastQualityRejectLogMs < 400L) return
+        lastQualityRejectLogMs = nowMs
+        Log.i(
+            TAG_AGE_DIAG,
+            String.format(
+                Locale.US,
+                "FrameRejected: reason=%s widthRatio=%.3f yaw=%.1f roll=%.1f eyes=(%.2f,%.2f) luma=%.3f",
+                reason,
+                widthRatio,
+                yaw,
+                roll,
+                leftEye,
+                rightEye,
+                luma ?: -1f
+            )
+        )
+    }
+
     private fun emitTerminalDecision(input: VerificationDecisionInput) {
         val decisionStartMs = SystemClock.elapsedRealtime()
         val result = VerificationDecisionEngine.evaluate(input)
         val decisionMs = (SystemClock.elapsedRealtime() - decisionStartMs).coerceAtLeast(0L)
         isTerminalState = true
+
+        logAgeSessionSummary(result)
         logPerfSummary(result, decisionMs)
 
         val progress = when (result.finalDecision) {
@@ -409,6 +512,33 @@ class UnifiedVerificationAnalyzer(
             )
         }
         listener.onVerificationProgress(progress)
+    }
+
+    private fun logAgeSessionSummary(result: VerificationResult) {
+        val frames = ageClassifier.snapshotSamples()
+        val framesText = frames.joinToString(",") { String.format(Locale.US, "%.2f", it) }
+        val assessment = lastAgeAssessment
+        Log.i(
+            TAG_AGE_DIAG,
+            String.format(
+                Locale.US,
+                "SUMMARY frames=[%s] medianAge=%.2f minimumAge=%.2f maximumAge=%.2f " +
+                    "standardDeviation=%.2f childFrameRatio=%.2f ageConfidence=%.2f " +
+                    "finalAgeBand=%s liveness=%s livenessConf=%.2f finalDecision=%s durationMs=%d",
+                framesText,
+                assessment?.medianEstimatedAge ?: -1f,
+                assessment?.minEstimatedAge ?: -1f,
+                assessment?.maxEstimatedAge ?: -1f,
+                assessment?.stdDev ?: -1f,
+                assessment?.childFrameRatio ?: -1f,
+                result.ageConfidence,
+                result.ageBand,
+                result.livenessResult,
+                result.livenessConfidence,
+                result.finalDecision,
+                result.verificationDurationMs
+            )
+        )
     }
 
     private fun elapsedDuration(nowMs: Long): Long {

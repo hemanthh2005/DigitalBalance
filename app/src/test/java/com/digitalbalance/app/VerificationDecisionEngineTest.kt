@@ -4,8 +4,10 @@ import com.digitalbalance.app.camera.AgeBandCategory
 import com.digitalbalance.app.camera.AgeBandClassifier
 import com.digitalbalance.app.camera.AgeBandOutcome
 import com.digitalbalance.app.camera.FinalAccessDecision
+import com.digitalbalance.app.camera.GuardianPinRateLimiter
 import com.digitalbalance.app.camera.PadAggregator
 import com.digitalbalance.app.camera.PadLivenessResult
+import com.digitalbalance.app.camera.TfliteAgeEstimator
 import com.digitalbalance.app.camera.VerificationDecisionEngine
 import com.digitalbalance.app.camera.VerificationDecisionInput
 import com.digitalbalance.app.services.accessibility.AccessControlManager
@@ -14,6 +16,7 @@ import com.digitalbalance.app.services.accessibility.ForegroundDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,11 +24,30 @@ import java.io.File
 
 class VerificationDecisionEngineTest {
 
-    // 1. Age 10 estimate -> CHILD_0_TO_14 -> DENY_CHILD
+    // 0. Predicted child age 5 -> CHILD_0_TO_14 -> DENY_CHILD
+    @Test
+    fun t00_childAged5Estimate_isClassifiedAsChildAndDenied() {
+        val classifier = AgeBandClassifier()
+        val assessment = classifier.evaluateWindow(listOf(4.8f, 5.1f, 5.4f, 4.9f, 5.3f))
+        assertEquals(AgeBandCategory.CHILD_0_TO_14, assessment.ageBand)
+
+        val decision = VerificationDecisionEngine.evaluate(
+            VerificationDecisionInput(
+                facePresent = true,
+                ageBand = assessment.ageBand,
+                ageConfidence = assessment.confidence,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.95f
+            )
+        )
+        assertEquals(FinalAccessDecision.DENY_CHILD, decision.finalDecision)
+    }
+
+    // 1. Predicted child age 10 -> CHILD_0_TO_14 -> DENY_CHILD
     @Test
     fun t01_childAged10Estimate_isClassifiedAsChildAndDenied() {
-        val classifier = AgeBandClassifier(requiredSamples = 4)
-        val assessment = classifier.evaluateWindow(listOf(9.5f, 10.2f, 10.8f, 11.0f))
+        val classifier = AgeBandClassifier()
+        val assessment = classifier.evaluateWindow(listOf(9.5f, 10.2f, 10.8f, 11.0f, 10.4f))
         assertEquals(AgeBandCategory.CHILD_0_TO_14, assessment.ageBand)
 
         val decision = VerificationDecisionEngine.evaluate(
@@ -41,12 +63,12 @@ class VerificationDecisionEngineTest {
         assertEquals(FinalAccessDecision.DENY_CHILD, decision.finalDecision)
     }
 
-    // 2. Ages 12 and 14 estimates -> CHILD_0_TO_14 -> DENY_CHILD
+    // 2. Predicted child ages 12 and 14 -> CHILD_0_TO_14 -> DENY_CHILD
     @Test
     fun t02_childAged12And14Estimates_areClassifiedAsChildAndDenied() {
-        val classifier = AgeBandClassifier(requiredSamples = 4)
-        val age12 = classifier.evaluateWindow(listOf(11.8f, 12.1f, 12.6f, 13.0f))
-        val age14 = classifier.evaluateWindow(listOf(13.9f, 14.1f, 14.4f, 14.8f))
+        val classifier = AgeBandClassifier()
+        val age12 = classifier.evaluateWindow(listOf(11.8f, 12.1f, 12.6f, 13.0f, 12.4f))
+        val age14 = classifier.evaluateWindow(listOf(13.9f, 14.1f, 14.4f, 14.8f, 14.2f))
         assertEquals(AgeBandCategory.CHILD_0_TO_14, age12.ageBand)
         assertEquals(AgeBandCategory.CHILD_0_TO_14, age14.ageBand)
 
@@ -62,14 +84,14 @@ class VerificationDecisionEngineTest {
         assertEquals(FinalAccessDecision.DENY_CHILD, result14.finalDecision)
     }
 
-    // 3. Real 10–14 child with upward UTKFace bias (+2 to +5 years) is blocked cleanly, NEVER allowed
+    // 3. Real 10–14 child with upward UTKFace bias never auto-allows
     @Test
     fun t03_childWithUpwardModelDrift_neverAutoAllows() {
-        val classifier = AgeBandClassifier(requiredSamples = 4)
-        val mildDrift = classifier.evaluateWindow(listOf(15.2f, 15.8f, 16.4f, 16.1f))
+        val classifier = AgeBandClassifier()
+        val mildDrift = classifier.evaluateWindow(listOf(16.2f, 16.8f, 17.4f, 17.1f, 17.5f))
         assertEquals(AgeBandCategory.CHILD_0_TO_14, mildDrift.ageBand)
 
-        val strongerDrift = classifier.evaluateWindow(listOf(17.8f, 18.4f, 19.2f, 18.9f))
+        val strongerDrift = classifier.evaluateWindow(listOf(19.8f, 20.4f, 21.2f, 20.9f, 22.1f))
         assertEquals(AgeBandCategory.UNCERTAIN, strongerDrift.ageBand)
 
         val mildDecision = VerificationDecisionEngine.evaluate(
@@ -98,8 +120,8 @@ class VerificationDecisionEngineTest {
     // 4. Permitted 15+ age band + LIVE PAD + validated confidence -> ALLOW
     @Test
     fun t04_permitted15PlusWithLivePadAndConfidence_isAllowed() {
-        val classifier = AgeBandClassifier(requiredSamples = 4)
-        val adult = classifier.evaluateWindow(listOf(25.5f, 26.8f, 27.2f, 28.0f))
+        val classifier = AgeBandClassifier()
+        val adult = classifier.evaluateWindow(listOf(26.5f, 27.8f, 28.2f, 29.0f, 27.4f))
         assertEquals(AgeBandOutcome.ADULT, adult.outcome)
         assertEquals(AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS, adult.ageBand)
 
@@ -353,5 +375,63 @@ class VerificationDecisionEngineTest {
             )
         )
         assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+    }
+
+    // 17. Poor quality input (dark/washed-out/pose failure) never auto-allows
+    @Test
+    fun t17_poorQualityFaceInput_neverAutoAllows() {
+        val result = VerificationDecisionEngine.evaluate(
+            VerificationDecisionInput(
+                facePresent = true,
+                faceQualitySuitable = false,
+                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
+                ageConfidence = 0.92f,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.91f
+            )
+        )
+        assertNotEquals(FinalAccessDecision.ALLOW, result.finalDecision)
+        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+        assertFalse(result.faceQualityPassed)
+    }
+
+    // 18. UTKFace square portrait alignment preserves 1:1 aspect ratio without stretching
+    @Test
+    fun t18_utkFaceAlignedCrop_preservesSquareAspectRatioWithinBounds() {
+        val crop = TfliteAgeEstimator.computeUtkFaceAlignedSquareCrop(
+            boxLeft = 180,
+            boxTop = 160,
+            boxRight = 320,
+            boxBottom = 350,
+            imageWidth = 480,
+            imageHeight = 640
+        )
+        assertNotNull(crop)
+        val nonNullCrop = crop!!
+        assertEquals(nonNullCrop.width, nonNullCrop.height)
+        assertTrue(nonNullCrop.left >= 0 && nonNullCrop.top >= 0)
+        assertTrue(nonNullCrop.right <= 480 && nonNullCrop.bottom <= 640)
+    }
+
+    // 19. Guardian PIN brute-force rate limiter locks repeated wrong attempts and resets on success
+    @Test
+    fun t19_guardianPinRateLimiter_locksOutAfterRepeatedFailuresAndResets() {
+        var now = 10_000L
+        val limiter = GuardianPinRateLimiter(clockMs = { now })
+
+        assertEquals(0L, limiter.recordFailure())
+        assertEquals(0L, limiter.recordFailure())
+        assertFalse(limiter.isLockedOut())
+
+        val firstLock = limiter.recordFailure()
+        assertEquals(30L, firstLock)
+        assertTrue(limiter.isLockedOut())
+
+        now += 30_001L
+        assertFalse(limiter.isLockedOut())
+
+        limiter.recordSuccess()
+        assertEquals(0, limiter.getFailedAttemptCount())
+        assertEquals(0L, limiter.getRemainingLockoutSeconds())
     }
 }

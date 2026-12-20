@@ -128,6 +128,19 @@ class RestrictionOverlayActivity : ComponentActivity() {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var verificationAnalyzer: UnifiedVerificationAnalyzer? = null
+    private val pinRateLimiter by lazy {
+        val prefs = getSharedPreferences("db_pin_security", MODE_PRIVATE)
+        com.digitalbalance.app.camera.GuardianPinRateLimiter(
+            initialFailedAttempts = prefs.getInt("failed_attempts", 0),
+            initialLockedUntilMs = prefs.getLong("locked_until_ms", 0L),
+            onPersist = { attempts, lockedUntil ->
+                prefs.edit()
+                    .putInt("failed_attempts", attempts)
+                    .putLong("locked_until_ms", lockedUntil)
+                    .apply()
+            }
+        )
+    }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -402,6 +415,13 @@ class RestrictionOverlayActivity : ComponentActivity() {
     }
 
     private fun verifyGuardianPinFallback() {
+        val lockoutSeconds = pinRateLimiter.getRemainingLockoutSeconds()
+        if (lockoutSeconds > 0L) {
+            pinInputState = ""
+            pinErrorState = "Too many incorrect PIN attempts. Try again in ${lockoutSeconds}s."
+            return
+        }
+
         val pin = pinInputState.trim()
         if (pin.length < 4) {
             pinErrorState = "Enter at least a 4-digit Guardian PIN."
@@ -414,6 +434,7 @@ class RestrictionOverlayActivity : ComponentActivity() {
             val isValid = childSafetyRepository.verifyGuardianPin(pin)
             isVerifyingPinState = false
             if (isValid) {
+                pinRateLimiter.recordSuccess()
                 pinInputState = ""
                 verificationProgressState = VerificationProgress(
                     accessState = AccessControlState.ADULT_VERIFIED,
@@ -425,7 +446,12 @@ class RestrictionOverlayActivity : ComponentActivity() {
                 authorizeAndLaunchProtectedApp()
             } else {
                 pinInputState = ""
-                pinErrorState = "Incorrect or unconfigured Guardian PIN. Configure PIN in Child Mode."
+                val waitSec = pinRateLimiter.recordFailure()
+                pinErrorState = if (waitSec > 0L) {
+                    "Incorrect Guardian PIN. Locked for ${waitSec}s after repeated attempts."
+                } else {
+                    "Incorrect or unconfigured Guardian PIN. Configure PIN in Child Mode."
+                }
             }
         }
     }

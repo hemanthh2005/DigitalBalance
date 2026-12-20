@@ -11,17 +11,13 @@
 ### Technical Specification
 - Architecture: Custom CNN (Conv2D + BatchNormalization + LeakyReLU + Dense regression head)
 - Input Tensor: `float32[1, 200, 200, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
-- Crop Alignment: Tight UTKFace-aligned face crop with 5px top margin and 0px extra horizontal padding (matching upstream reference preprocessing)
+- Crop Alignment: Aspect-preserving 1:1 square UTKFace-aligned head portrait (`1.18x` max face dimension, shifted `-6%` vertically for forehead/hairline framing) + lighting/dynamic-range gate
 - Output Tensor: `float32[1, 1]` scalar multiplied by `116.0f` for continuous predicted years `[0, 116]`
-- Reported Upstream Evaluation: MAE = 2.425 years on UTKFace 6,000-image test split
+- Reported Upstream Evaluation: MAE = 2.425 years reported in README, **HOWEVER** inspection of upstream `Age_Estimation_(W1).ipynb` shows `tf.data.Dataset.list_files('data/utkface23k/*', shuffle=True)` (`reshuffle_each_iteration=True` default) without `.cache()` or fixed `seed` before `test_ds = take(...)` / `train_ds = skip(...)`, causing train/test overlap and invalidating the reported MAE as a clean held-out metric.
 
 ### Known Limitations & Safety Calibration
-- UTKFace is skewed heavily toward adult ages (20–40) with sparser representation for young children (`0–14`) and varying skin-tone/lighting conditions.
-- Because `2.425` MAE is a whole-dataset mean, individual pediatric predictions can drift upward (especially under loose cropping or off-angle pose).
-- Therefore DigitalBalance does NOT use raw `> 14` or `> 18` cutoffs. `AgeBandClassifier` enforces conservative calibration prioritizing minimal Child False Acceptance Rate:
-  - Median `< 17.5` (or repeated low dips `< 16.5`) -> `CHILD_0_TO_14` -> strict `DENY_CHILD`
-  - `[17.5, 24.5)` or noisy variance -> `UNCERTAIN` -> Guardian PIN fallback (`REQUIRE_FALLBACK_PIN`), never auto-allows
-  - Median `>= 24.5`, minimum frame `>= 20.5`, tight variance (`stdDev <= 5.5`), plus valid frontal face quality -> `PERMITTED_AGE_BAND_15_PLUS` (requires live PAD pass before `ALLOW`)
+- UTKFace is skewed heavily toward adult ages (20–40) with sparser representation for young children (`0–14`), noisy wild labels, and varying mobile front-camera lighting/skin-tone coverage.
+- Because continuous regression on `model_age_nonq.tflite` is NOT a dedicated `0–14 vs 15+` classifier, DigitalBalance enforces a conservative 5-frame stability policy (`CHILD < 18.0` median, `UNCERTAIN [18.0, 25.0)` → Guardian PIN fallback with rate-limiting, `PERMITTED >= 25.0` & `min >= 21.0` & `stdDev <= 4.5`) paired with mandatory `AGE_MODEL_DIAGNOSTICS` telemetry, while recommending replacement with a person-disjoint binary `0–14 vs 15+` classifier when a verified dataset is available.
 - Age-band estimation does NOT prove legal adulthood or identity.
 
 ---
