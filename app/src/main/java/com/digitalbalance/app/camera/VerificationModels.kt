@@ -2,8 +2,7 @@ package com.digitalbalance.app.camera
 
 /**
  * Policy-aligned age-band classification.
- * Never claims legal adulthood: distinguishes protected children (0–14) from
- * the 15+ permitted age band or an uncertain zone requiring guardian PIN fallback.
+ * Never claims legal adulthood and never independently grants protected-app access.
  */
 enum class AgeBandCategory {
     CHILD_0_TO_14,
@@ -22,7 +21,18 @@ enum class PadLivenessResult {
 }
 
 /**
- * Final fail-safe authorization outcome emitted by [VerificationDecisionEngine].
+ * Explicit runtime state of the independent Guardian PIN authorization session.
+ */
+enum class GuardianAuthorizationState {
+    NONE,
+    ACTIVE,
+    EXPIRED,
+    REVOKED,
+    WRONG_PACKAGE
+}
+
+/**
+ * Final fail-closed authorization outcome emitted by [VerificationDecisionEngine].
  */
 enum class FinalAccessDecision {
     ALLOW,
@@ -35,13 +45,15 @@ enum class FinalAccessDecision {
 
 /**
  * Explicit separated output model decoupling:
- * A. Face detection / quality suitability ([facePresent], [faceQualityReason])
- * B. Age-band classification ([ageBand], [ageConfidence])
- * C. Presentation Attack Detection / anti-spoofing ([livenessResult], [livenessConfidence])
- * D. Centralized policy decision ([finalDecision], [verificationDurationMs])
+ * A. Face detection & quality ([facePresent], [faceDetectionResult], [faceQualityPassed])
+ * B. Age-band classification ([ageBand], [ageConfidence], [predictedMedianAgeYears])
+ * C. Presentation Attack Detection ([livenessResult], [livenessConfidence])
+ * D. Independent Guardian authorization state ([guardianAuthorized], [guardianAuthorizationState], [authorizationExpiresAtMs])
+ * E. Centralized policy decision ([finalDecision], [reason], [verificationDurationMs])
  */
 data class VerificationResult(
     val facePresent: Boolean,
+    val faceDetectionResult: String = if (facePresent) "SINGLE_FACE" else "NO_FACE",
     val ageBand: AgeBandCategory,
     val ageConfidence: Float,
     val livenessResult: PadLivenessResult,
@@ -50,5 +62,8 @@ data class VerificationResult(
     val verificationDurationMs: Long,
     val reason: String = "",
     val predictedMedianAgeYears: Float? = null,
-    val faceQualityPassed: Boolean = facePresent
+    val faceQualityPassed: Boolean = facePresent,
+    val guardianAuthorized: Boolean = false,
+    val guardianAuthorizationState: GuardianAuthorizationState = GuardianAuthorizationState.NONE,
+    val authorizationExpiresAtMs: Long? = null
 )

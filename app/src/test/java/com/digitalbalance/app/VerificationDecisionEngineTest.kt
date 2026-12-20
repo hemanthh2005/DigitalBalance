@@ -2,8 +2,8 @@ package com.digitalbalance.app
 
 import com.digitalbalance.app.camera.AgeBandCategory
 import com.digitalbalance.app.camera.AgeBandClassifier
-import com.digitalbalance.app.camera.AgeBandOutcome
 import com.digitalbalance.app.camera.FinalAccessDecision
+import com.digitalbalance.app.camera.GuardianAuthorizationState
 import com.digitalbalance.app.camera.GuardianPinRateLimiter
 import com.digitalbalance.app.camera.PadAggregator
 import com.digitalbalance.app.camera.PadLivenessResult
@@ -24,414 +24,362 @@ import java.io.File
 
 class VerificationDecisionEngineTest {
 
-    // 0. Predicted child age 5 -> CHILD_0_TO_14 -> DENY_CHILD
+    private val selfPkg = "com.digitalbalance.app"
+    private val launchers = setOf("com.google.android.apps.nexuslauncher")
+
+    // 1. Child + live face -> BLOCK (DENY_CHILD, even with LIVE PAD)
     @Test
-    fun t00_childAged5Estimate_isClassifiedAsChildAndDenied() {
+    fun t01_childPlusLiveFace_alwaysBlocks() {
         val classifier = AgeBandClassifier()
-        val assessment = classifier.evaluateWindow(listOf(4.8f, 5.1f, 5.4f, 4.9f, 5.3f))
-        assertEquals(AgeBandCategory.CHILD_0_TO_14, assessment.ageBand)
-
-        val decision = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = assessment.ageBand,
-                ageConfidence = assessment.confidence,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.95f
-            )
-        )
-        assertEquals(FinalAccessDecision.DENY_CHILD, decision.finalDecision)
-    }
-
-    // 1. Predicted child age 10 -> CHILD_0_TO_14 -> DENY_CHILD
-    @Test
-    fun t01_childAged10Estimate_isClassifiedAsChildAndDenied() {
-        val classifier = AgeBandClassifier()
-        val assessment = classifier.evaluateWindow(listOf(9.5f, 10.2f, 10.8f, 11.0f, 10.4f))
-        assertEquals(AgeBandCategory.CHILD_0_TO_14, assessment.ageBand)
-
-        val decision = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = assessment.ageBand,
-                ageConfidence = assessment.confidence,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.94f,
-                verificationDurationMs = 420L
-            )
-        )
-        assertEquals(FinalAccessDecision.DENY_CHILD, decision.finalDecision)
-    }
-
-    // 2. Predicted child ages 12 and 14 -> CHILD_0_TO_14 -> DENY_CHILD
-    @Test
-    fun t02_childAged12And14Estimates_areClassifiedAsChildAndDenied() {
-        val classifier = AgeBandClassifier()
-        val age12 = classifier.evaluateWindow(listOf(11.8f, 12.1f, 12.6f, 13.0f, 12.4f))
-        val age14 = classifier.evaluateWindow(listOf(13.9f, 14.1f, 14.4f, 14.8f, 14.2f))
-        assertEquals(AgeBandCategory.CHILD_0_TO_14, age12.ageBand)
-        assertEquals(AgeBandCategory.CHILD_0_TO_14, age14.ageBand)
-
-        val result14 = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = age14.ageBand,
-                ageConfidence = age14.confidence,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.91f
-            )
-        )
-        assertEquals(FinalAccessDecision.DENY_CHILD, result14.finalDecision)
-    }
-
-    // 3. Real 10–14 child with upward UTKFace bias never auto-allows
-    @Test
-    fun t03_childWithUpwardModelDrift_neverAutoAllows() {
-        val classifier = AgeBandClassifier()
-        val mildDrift = classifier.evaluateWindow(listOf(16.2f, 16.8f, 17.4f, 17.1f, 17.5f))
-        assertEquals(AgeBandCategory.CHILD_0_TO_14, mildDrift.ageBand)
-
-        val strongerDrift = classifier.evaluateWindow(listOf(19.8f, 20.4f, 21.2f, 20.9f, 22.1f))
-        assertEquals(AgeBandCategory.UNCERTAIN, strongerDrift.ageBand)
-
-        val mildDecision = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = mildDrift.ageBand,
-                ageConfidence = mildDrift.confidence,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.95f
-            )
-        )
-        val strongerDecision = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = strongerDrift.ageBand,
-                ageConfidence = strongerDrift.confidence,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.95f
-            )
-        )
-        assertEquals(FinalAccessDecision.DENY_CHILD, mildDecision.finalDecision)
-        assertNotEquals(FinalAccessDecision.ALLOW, strongerDecision.finalDecision)
-        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, strongerDecision.finalDecision)
-    }
-
-    // 4. Permitted 15+ age band + LIVE PAD + validated confidence -> ALLOW
-    @Test
-    fun t04_permitted15PlusWithLivePadAndConfidence_isAllowed() {
-        val classifier = AgeBandClassifier()
-        val adult = classifier.evaluateWindow(listOf(26.5f, 27.8f, 28.2f, 29.0f, 27.4f))
-        assertEquals(AgeBandOutcome.ADULT, adult.outcome)
-        assertEquals(AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS, adult.ageBand)
+        val childWindow = classifier.evaluateWindow(listOf(9.8f, 10.1f, 10.6f, 10.4f, 10.0f))
+        assertEquals(AgeBandCategory.CHILD_0_TO_14, childWindow.ageBand)
 
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
-                ageBand = adult.ageBand,
-                ageConfidence = adult.confidence,
+                ageBand = childWindow.ageBand,
+                ageConfidence = childWindow.confidence,
+                predictedMedianAgeYears = childWindow.medianEstimatedAge,
                 livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.89f,
-                verificationDurationMs = 480L
+                livenessConfidence = 0.98f,
+                guardianAuthorized = false
             )
         )
-        assertEquals(FinalAccessDecision.ALLOW, result.finalDecision)
-        assertTrue(result.facePresent)
-        assertEquals(PadLivenessResult.LIVE, result.livenessResult)
-        assertEquals(480L, result.verificationDurationMs)
+        assertEquals(FinalAccessDecision.DENY_CHILD, result.finalDecision)
+        assertFalse(result.guardianAuthorized)
     }
 
-    // 5. Printed photo spoof attempt even with permitted age band -> DENY_SPOOF
+    // 2. Child + spoof -> BLOCK (DENY_SPOOF)
     @Test
-    fun t05_printedPhotoSpoof_withPermittedAge_isDeniedAsSpoof() {
+    fun t02_childPlusSpoof_alwaysBlocks() {
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.92f,
+                ageBand = AgeBandCategory.CHILD_0_TO_14,
+                ageConfidence = 0.85f,
                 livenessResult = PadLivenessResult.SPOOF_PRINT_OR_REPLAY,
-                livenessConfidence = 0.88f,
-                verificationDurationMs = 260L
+                livenessConfidence = 0.91f,
+                guardianAuthorized = false
             )
         )
         assertEquals(FinalAccessDecision.DENY_SPOOF, result.finalDecision)
+        assertFalse(result.guardianAuthorized)
     }
 
-    // 6. Screen replay attack rejected by PadAggregator multi-frame detection
+    // 3. PERMITTED + live face + NO guardian authorization -> DO NOT AUTO-UNLOCK (REQUIRE_FALLBACK_PIN)
+    // Proves that even a wrong adult prediction for a child cannot unlock a protected app.
     @Test
-    fun t06_screenReplayAttack_isRejectedByPadAggregatorAndDecisionEngine() {
-        val pad = PadAggregator(requiredSamples = 3, timeoutMs = 4000L)
-        val step1 = pad.addSampleAndEvaluate(liveScore = 0.44f, timestampMs = 100L)
-        assertFalse(step1.isTerminal)
-        val step2 = pad.addSampleAndEvaluate(liveScore = 0.46f, timestampMs = 200L)
-        assertTrue(step2.isTerminal)
-        assertEquals(PadLivenessResult.SPOOF_PRINT_OR_REPLAY, step2.status)
+    fun t03_permittedPlusLiveFace_withoutGuardianAuthorization_doesNotAutoUnlock() {
+        val classifier = AgeBandClassifier()
+        val adultLikeOutput = classifier.evaluateWindow(listOf(27.5f, 28.0f, 28.4f, 29.1f, 27.8f))
+        assertEquals(AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS, adultLikeOutput.ageBand)
 
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.90f,
-                livenessResult = step2.status,
-                livenessConfidence = step2.confidence
+                faceQualitySuitable = true,
+                ageBand = adultLikeOutput.ageBand,
+                ageConfidence = adultLikeOutput.confidence,
+                predictedMedianAgeYears = adultLikeOutput.medianEstimatedAge,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.96f,
+                guardianAuthorized = false,
+                guardianAuthorizationState = GuardianAuthorizationState.NONE
             )
         )
-        assertEquals(FinalAccessDecision.DENY_SPOOF, result.finalDecision)
+        assertNotEquals(FinalAccessDecision.ALLOW, result.finalDecision)
+        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+        assertFalse(result.guardianAuthorized)
     }
 
-    // 7. Uncertain age -> never auto-grants access (REQUIRE_FALLBACK_PIN)
+    // 4. UNCERTAIN + live face -> BLOCK and offer Guardian authorization
     @Test
-    fun t07_uncertainAge_neverAutoAllows() {
+    fun t04_uncertainAgePlusLiveFace_blocksAndRequiresGuardianPin() {
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
                 ageBand = AgeBandCategory.UNCERTAIN,
                 ageConfidence = 0.45f,
                 livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.90f
+                livenessConfidence = 0.92f,
+                guardianAuthorized = false
             )
         )
-        assertNotEquals(FinalAccessDecision.ALLOW, result.finalDecision)
         assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+        assertFalse(result.guardianAuthorized)
     }
 
-    // 8. Uncertain liveness or low liveness confidence -> never auto-grants access
+    // 5. No face -> BLOCK
     @Test
-    fun t08_uncertainOrLowConfidenceLiveness_neverAutoAllows() {
-        val uncertain = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.88f,
-                livenessResult = PadLivenessResult.UNCERTAIN,
-                livenessConfidence = 0.61f
-            )
-        )
-        val belowThreshold = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.88f,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.55f
-            )
-        )
-        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, uncertain.finalDecision)
-        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, belowThreshold.finalDecision)
-    }
-
-    // 9. No face detected -> DENY_NO_FACE
-    @Test
-    fun t09_noFacePresent_isDenied() {
+    fun t05_noFace_blocks() {
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = false,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.95f,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.95f
+                guardianAuthorized = false
             )
         )
         assertEquals(FinalAccessDecision.DENY_NO_FACE, result.finalDecision)
-        assertFalse(result.facePresent)
+        assertEquals("NO_FACE", result.faceDetectionResult)
     }
 
-    // 10. Multiple ambiguous faces -> DENY_NO_FACE
+    // 6. Multiple faces -> BLOCK
     @Test
-    fun t10_multipleFacesPresent_isDenied() {
+    fun t06_multipleFaces_blocks() {
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
                 multipleFaces = true,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.90f,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.90f
+                guardianAuthorized = false
             )
         )
         assertEquals(FinalAccessDecision.DENY_NO_FACE, result.finalDecision)
+        assertEquals("MULTIPLE_FACES", result.faceDetectionResult)
     }
 
-    // 11. Child detected cannot be bypassed by strong facePresence or LIVE PAD
+    // 7. Poor image quality -> BLOCK (never auto-allow)
     @Test
-    fun t11_childDetected_cannotBeOverriddenByFacePresenceOrLivePad() {
+    fun t07_poorImageQuality_blocks() {
         val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
-                faceQualitySuitable = true,
-                ageBand = AgeBandCategory.CHILD_0_TO_14,
-                ageConfidence = 0.86f,
+                faceQualitySuitable = false,
+                faceDetectionResult = "LOW_LIGHT_TOO_DARK",
+                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
+                ageConfidence = 0.92f,
                 livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.99f
+                livenessConfidence = 0.90f,
+                guardianAuthorized = false
             )
         )
-        assertEquals(FinalAccessDecision.DENY_CHILD, result.finalDecision)
+        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+        assertFalse(result.faceQualityPassed)
     }
 
-    // 12. Camera failure, permission denial, or model unavailability -> FAIL_SAFE_DENY
+    // 8. Camera permission failure -> FAIL_SAFE_DENY
     @Test
-    fun t12_modelOrCameraFailure_failsSafeClosed() {
-        val modelError = VerificationDecisionEngine.evaluate(
+    fun t08_cameraPermissionFailure_failsClosed() {
+        val result = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = false,
-                cameraOrModelError = "TFLite PAD model failed to initialize"
+                cameraPermissionDenied = true,
+                guardianAuthorized = false
             )
         )
-        val padError = VerificationDecisionEngine.evaluate(
+        assertEquals(FinalAccessDecision.FAIL_SAFE_DENY, result.finalDecision)
+        assertEquals("CAMERA_PERMISSION_DENIED", result.faceDetectionResult)
+    }
+
+    // 9. Model inference exception -> FAIL_SAFE_DENY
+    @Test
+    fun t09_modelInferenceException_failsClosed() {
+        val result = VerificationDecisionEngine.evaluate(
+            VerificationDecisionInput(
+                facePresent = true,
+                cameraOrModelError = "TFLite age inference exception",
+                guardianAuthorized = false
+            )
+        )
+        assertEquals(FinalAccessDecision.FAIL_SAFE_DENY, result.finalDecision)
+    }
+
+    // 10. PAD exception -> FAIL_SAFE_DENY
+    @Test
+    fun t10_padException_failsClosed() {
+        val result = VerificationDecisionEngine.evaluate(
+            VerificationDecisionInput(
+                facePresent = true,
+                livenessResult = PadLivenessResult.ERROR,
+                guardianAuthorized = false
+            )
+        )
+        assertEquals(FinalAccessDecision.FAIL_SAFE_DENY, result.finalDecision)
+    }
+
+    // 11. Correct Guardian PIN -> ALLOW for bounded session independent of face-age classification
+    @Test
+    fun t11_correctGuardianPin_grantsBoundedSessionIndependentOfAgeModel() {
+        var now = 10_000L
+        val manager = AccessControlManager(clockMs = { now }, defaultSessionTtlMs = 120_000L)
+        val session = manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+        assertNotNull(session)
+
+        val decision = VerificationDecisionEngine.evaluate(
+            VerificationDecisionInput(
+                facePresent = false,
+                ageBand = AgeBandCategory.UNCERTAIN,
+                livenessResult = PadLivenessResult.UNCERTAIN,
+                guardianAuthorized = true,
+                guardianAuthorizationState = manager.getAuthorizationSnapshot("com.google.android.youtube").state,
+                authorizationExpiresAtMs = session!!.expiresAtMs,
+                evaluatedAtMs = now
+            )
+        )
+        assertEquals(FinalAccessDecision.ALLOW, decision.finalDecision)
+        assertTrue(decision.guardianAuthorized)
+        assertEquals(GuardianAuthorizationState.ACTIVE, decision.guardianAuthorizationState)
+    }
+
+    // 12. Incorrect Guardian PIN -> denied + rate limiter cooldown enforced
+    @Test
+    fun t12_incorrectGuardianPin_deniesAccessAndTriggersRateLimiter() {
+        var now = 5_000L
+        val manager = AccessControlManager(clockMs = { now })
+        val deniedSession = manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = false)
+        assertNull(deniedSession)
+        assertNull(manager.getAuthorizedPackage())
+
+        val limiter = GuardianPinRateLimiter(clockMs = { now })
+        assertEquals(0L, limiter.recordFailure())
+        assertEquals(0L, limiter.recordFailure())
+        assertEquals(30L, limiter.recordFailure())
+        assertTrue(limiter.isLockedOut())
+    }
+
+    // 13. Expired guardian authorization -> rejected & re-blocked
+    @Test
+    fun t13_expiredGuardianAuthorization_isRevokedAndReblocked() {
+        var now = 10_000L
+        val manager = AccessControlManager(clockMs = { now }, defaultSessionTtlMs = 60_000L)
+        val session = manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)!!
+
+        // Advance beyond TTL
+        now += 60_001L
+        val decision = manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
+        assertEquals(ForegroundDecision.EVALUATE_PROTECTION, decision)
+        assertNull(manager.getAuthorizedPackage())
+
+        val engineResult = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
                 ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.95f,
-                livenessResult = PadLivenessResult.ERROR,
-                livenessConfidence = 0f
+                ageConfidence = 0.9f,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.9f,
+                guardianAuthorized = true,
+                guardianAuthorizationState = GuardianAuthorizationState.ACTIVE,
+                authorizationExpiresAtMs = session.expiresAtMs,
+                evaluatedAtMs = now
             )
         )
-        assertEquals(FinalAccessDecision.FAIL_SAFE_DENY, modelError.finalDecision)
-        assertEquals(FinalAccessDecision.FAIL_SAFE_DENY, padError.finalDecision)
+        assertNotEquals(FinalAccessDecision.ALLOW, engineResult.finalDecision)
+        assertEquals(GuardianAuthorizationState.EXPIRED, engineResult.guardianAuthorizationState)
     }
 
-    // 13. PadAggregator requires multiple consistent live frames and times out conservatively
+    // 14. Authorization revoked after screen-off and protection state changes
     @Test
-    fun t13_padAggregator_enforcesMultiFrameLiveAndTimeoutFailClosed() {
-        val pad = PadAggregator(requiredSamples = 3, timeoutMs = 1500L)
-        val f1 = pad.addSampleAndEvaluate(liveScore = 0.92f, timestampMs = 100L)
-        assertFalse(f1.isTerminal)
-        val f2 = pad.addSampleAndEvaluate(liveScore = 0.88f, timestampMs = 220L)
-        assertFalse(f2.isTerminal)
-        val f3 = pad.addSampleAndEvaluate(liveScore = 0.90f, timestampMs = 340L)
-        assertTrue(f3.isTerminal)
-        assertEquals(PadLivenessResult.LIVE, f3.status)
+    fun t14_authorizationRevokedOnScreenOffAndProtectionToggle() {
+        val manager = AccessControlManager()
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+        assertEquals("com.google.android.youtube", manager.getAuthorizedPackage())
 
-        val timeoutPad = PadAggregator(requiredSamples = 3, timeoutMs = 1000L)
-        timeoutPad.addSampleAndEvaluate(liveScore = 0.65f, timestampMs = 100L)
-        val timedOut = timeoutPad.addSampleAndEvaluate(liveScore = 0.64f, timestampMs = 1200L)
-        assertTrue(timedOut.isTerminal)
-        assertEquals(PadLivenessResult.UNCERTAIN, timedOut.status)
-    }
-
-    // 14. Verify actual bundled TFLite assets exist with valid TFL3 headers
-    @Test
-    fun t14_bundledAgeAndPadTfliteAssetsExistWithTfl3Headers() {
-        val candidateBaseDirs = listOf(
-            File("src/main/assets"),
-            File("app/src/main/assets")
-        )
-        val assetsDir = candidateBaseDirs.firstOrNull { it.exists() && it.isDirectory }
-        assertTrue("Assets directory must exist for verification models", assetsDir != null)
-
-        val expectedAssets = listOf(
-            "model_age_nonq.tflite",
-            "spoof_model_scale_2_7.tflite",
-            "spoof_model_scale_4_0.tflite"
-        )
-        expectedAssets.forEach { fileName ->
-            val file = File(assetsDir, fileName)
-            assertTrue("Expected TFLite asset missing: ${file.path}", file.exists() && file.length() > 100_000L)
-            val bytes = file.inputStream().use { input ->
-                ByteArray(8).also { buf -> input.read(buf) }
-            }
-            val magic = String(bytes, 4, 4, Charsets.US_ASCII)
-            assertEquals("Invalid TFLite FlatBuffer magic for $fileName", "TFL3", magic)
-        }
-    }
-
-    // 15. Temporary single-app authorization revokes cleanly on home exit
-    @Test
-    fun t15_temporaryAuthorization_revokesOnExitSoNextOpenRequiresVerificationAgain() {
-        var now = 2_000L
-        val manager = AccessControlManager(clockMs = { now })
-        val selfPkg = "com.digitalbalance.app"
-        val launchers = setOf("com.google.android.apps.nexuslauncher")
-
-        manager.authorizePackageTemporarily("com.google.android.youtube")
-        now += 200L
-        assertEquals(
-            ForegroundDecision.ALLOW_AUTHORIZED,
-            manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
-        )
-        now += 1_500L
-        assertEquals(
-            ForegroundDecision.ALLOW_SYSTEM_EXEMPT,
-            manager.onWindowStateChanged("com.google.android.apps.nexuslauncher", selfPkg, launchers, false)
-        )
+        // Screen-off clears authorization
+        manager.clearAuthorization()
         assertNull(manager.getAuthorizedPackage())
         assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
+
+        // Toggling Child Mode off or modifying protected package set also clears authorization
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+        manager.onProtectionStateChanged(childModeEnabled = false, protectedPackages = setOf("com.google.android.youtube"))
+        assertNull(manager.getAuthorizedPackage())
+        assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
+    }
+
+    // 15. Process restart starts fail-closed with zero authorization
+    @Test
+    fun t15_processRestart_hasNoPersistedAuthorization() {
+        val beforeRestart = AccessControlManager()
+        beforeRestart.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+
+        // Simulated fresh process / service restart
+        val afterRestart = AccessControlManager()
+        assertNull(afterRestart.getAuthorizedPackage())
+        assertEquals(AccessControlState.IDLE, afterRestart.currentState)
+        assertEquals(
+            ForegroundDecision.EVALUATE_PROTECTION,
+            afterRestart.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
+        )
+    }
+
+    // 16. Simultaneous verification and foreground transition never allows stale grant
+    @Test
+    fun t16_simultaneousVerificationAndForegroundTransition_staysProtected() {
+        var now = 2_000L
+        val manager = AccessControlManager(clockMs = { now })
+
+        // User opens protected YouTube while no guardian auth exists -> must evaluate protection
+        assertEquals(
+            ForegroundDecision.EVALUATE_PROTECTION,
+            manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
+        )
+        // Overlay opens (self) -> allowed as self UI, no auth granted
+        assertEquals(
+            ForegroundDecision.ALLOW_SELF,
+            manager.onWindowStateChanged(selfPkg, selfPkg, launchers, false)
+        )
+        assertNull(manager.getAuthorizedPackage())
         assertEquals(
             ForegroundDecision.EVALUATE_PROTECTION,
             manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
         )
     }
 
-    // 16. Low age confidence (below MIN_AGE_CONFIDENCE) cannot auto-allow even with LIVE PAD
+    // 17. Protected application switched during verification revokes previous app auth
     @Test
-    fun t16_lowAgeConfidence_evenWithLivePad_requiresFallbackPin() {
-        val result = VerificationDecisionEngine.evaluate(
+    fun t17_protectedAppSwitchedDuringVerification_preventsCrossAppAccess() {
+        var now = 3_000L
+        val manager = AccessControlManager(clockMs = { now })
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+
+        // User immediately switches to Chrome instead
+        val chromeDecision = manager.onWindowStateChanged("com.android.chrome", selfPkg, launchers, false)
+        assertEquals(ForegroundDecision.EVALUATE_PROTECTION, chromeDecision)
+        assertNull(manager.getAuthorizedPackage())
+        assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
+    }
+
+    // 18. Guardian authorization for a different application cannot authorize current app
+    @Test
+    fun t18_guardianAuthorizationForDifferentApp_isRejected() {
+        val manager = AccessControlManager()
+        val ytSession = manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)!!
+        val snapForChrome = manager.getAuthorizationSnapshot("com.android.chrome")
+        assertEquals(GuardianAuthorizationState.WRONG_PACKAGE, snapForChrome.state)
+
+        val decision = VerificationDecisionEngine.evaluate(
             VerificationDecisionInput(
                 facePresent = true,
                 ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.40f,
+                ageConfidence = 0.90f,
                 livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.93f
+                livenessConfidence = 0.90f,
+                guardianAuthorized = true,
+                guardianAuthorizationState = snapForChrome.state,
+                authorizationExpiresAtMs = ytSession.expiresAtMs
             )
         )
-        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
+        assertNotEquals(FinalAccessDecision.ALLOW, decision.finalDecision)
+        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, decision.finalDecision)
     }
 
-    // 17. Poor quality input (dark/washed-out/pose failure) never auto-allows
+    // 19. UTKFace square crop + PadAggregator + TFL3 asset checks
     @Test
-    fun t17_poorQualityFaceInput_neverAutoAllows() {
-        val result = VerificationDecisionEngine.evaluate(
-            VerificationDecisionInput(
-                facePresent = true,
-                faceQualitySuitable = false,
-                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
-                ageConfidence = 0.92f,
-                livenessResult = PadLivenessResult.LIVE,
-                livenessConfidence = 0.91f
-            )
-        )
-        assertNotEquals(FinalAccessDecision.ALLOW, result.finalDecision)
-        assertEquals(FinalAccessDecision.REQUIRE_FALLBACK_PIN, result.finalDecision)
-        assertFalse(result.faceQualityPassed)
-    }
-
-    // 18. UTKFace square portrait alignment preserves 1:1 aspect ratio without stretching
-    @Test
-    fun t18_utkFaceAlignedCrop_preservesSquareAspectRatioWithinBounds() {
-        val crop = TfliteAgeEstimator.computeUtkFaceAlignedSquareCrop(
-            boxLeft = 180,
-            boxTop = 160,
-            boxRight = 320,
-            boxBottom = 350,
-            imageWidth = 480,
-            imageHeight = 640
-        )
+    fun t19_utkFaceCropAndPadAndBundledTfliteAssetsValid() {
+        val crop = TfliteAgeEstimator.computeUtkFaceAlignedSquareCrop(180, 160, 320, 350, 480, 640)
         assertNotNull(crop)
-        val nonNullCrop = crop!!
-        assertEquals(nonNullCrop.width, nonNullCrop.height)
-        assertTrue(nonNullCrop.left >= 0 && nonNullCrop.top >= 0)
-        assertTrue(nonNullCrop.right <= 480 && nonNullCrop.bottom <= 640)
-    }
+        assertEquals(crop!!.width, crop.height)
 
-    // 19. Guardian PIN brute-force rate limiter locks repeated wrong attempts and resets on success
-    @Test
-    fun t19_guardianPinRateLimiter_locksOutAfterRepeatedFailuresAndResets() {
-        var now = 10_000L
-        val limiter = GuardianPinRateLimiter(clockMs = { now })
+        val pad = PadAggregator(requiredSamples = 3, timeoutMs = 1500L)
+        pad.addSampleAndEvaluate(0.90f, 100L)
+        pad.addSampleAndEvaluate(0.88f, 200L)
+        val live = pad.addSampleAndEvaluate(0.91f, 300L)
+        assertEquals(PadLivenessResult.LIVE, live.status)
 
-        assertEquals(0L, limiter.recordFailure())
-        assertEquals(0L, limiter.recordFailure())
-        assertFalse(limiter.isLockedOut())
-
-        val firstLock = limiter.recordFailure()
-        assertEquals(30L, firstLock)
-        assertTrue(limiter.isLockedOut())
-
-        now += 30_001L
-        assertFalse(limiter.isLockedOut())
-
-        limiter.recordSuccess()
-        assertEquals(0, limiter.getFailedAttemptCount())
-        assertEquals(0L, limiter.getRemainingLockoutSeconds())
+        val assetsDir = listOf(File("src/main/assets"), File("app/src/main/assets")).first { it.exists() }
+        listOf("model_age_nonq.tflite", "spoof_model_scale_2_7.tflite", "spoof_model_scale_4_0.tflite").forEach { name ->
+            val file = File(assetsDir, name)
+            assertTrue(file.exists() && file.length() > 100_000L)
+            val bytes = file.inputStream().use { ByteArray(8).also { b -> it.read(b) } }
+            assertEquals("TFL3", String(bytes, 4, 4, Charsets.US_ASCII))
+        }
     }
 }

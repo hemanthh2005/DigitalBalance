@@ -10,6 +10,7 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.digitalbalance.app.services.accessibility.AccessControlState
+import com.digitalbalance.app.services.accessibility.AppProtectionAccessibilityService
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -25,6 +26,7 @@ data class VerificationProgress(
     val challengeInstruction: String = "",
     val progressFraction: Float = 0f,
     val allowFallback: Boolean = false,
+    val autoExpandPin: Boolean = false,
     val verificationResult: VerificationResult? = null
 )
 
@@ -33,13 +35,15 @@ interface UnifiedVerificationListener {
 }
 
 /**
- * Headless 3-stage verification analyzer separating:
+ * Headless supplementary verification analyzer separating:
  * A. Face detection & framing/pose/lighting quality gate (ML Kit Face Detection)
  * B. Multi-scale neural Presentation Attack Detection (MiniFASNet 2.7x + 4.0x via [TflitePadDetector])
  * C. Conservative FP32 UTKFace-square-aligned age-band estimation (`model_age_nonq.tflite`)
  *
- * Emits non-PII scalar diagnostics under Logcat tag `AGE_MODEL_DIAGNOSTICS` without ever storing
- * facial frames, crops, or biometric embeddings.
+ * Security invariant:
+ * - Passes `guardianAuthorized = false` ALWAYS to [VerificationDecisionEngine.evaluate].
+ * - Camera/ML outcomes can NEVER independently unlock a protected application; only independent
+ *   Guardian PIN authorization may grant access.
  */
 class UnifiedVerificationAnalyzer(
     context: Context,
@@ -49,6 +53,7 @@ class UnifiedVerificationAnalyzer(
     companion object {
         private const val TAG = "VERIFICATION_PERF"
         private const val TAG_AGE_DIAG = "AGE_MODEL_DIAGNOSTICS"
+        private const val TAG_ACCESS_DIAG = "ACCESS_CONTROL_DIAG"
         private const val FRAME_INTERVAL_MS = 100L
         private const val SESSION_TIMEOUT_MS = 5_000L
         private const val MIN_FACE_WIDTH_RATIO = 0.20f
@@ -90,6 +95,8 @@ class UnifiedVerificationAnalyzer(
     private var lastAgeAssessment: AgeBandAssessment? = null
     private var lastKnownFacePresent: Boolean = false
     private var lastFaceQualitySuitable: Boolean = false
+    private var lastFaceDetectionResult: String = "NO_FACE"
+    private var lastMultipleFaces: Boolean = false
 
     fun reset() {
         isTerminalState = false
@@ -108,16 +115,22 @@ class UnifiedVerificationAnalyzer(
         lastAgeAssessment = null
         lastKnownFacePresent = false
         lastFaceQualitySuitable = false
+        lastFaceDetectionResult = "NO_FACE"
+        lastMultipleFaces = false
         padAggregator.reset()
         ageClassifier.reset()
-        Log.i(TAG_AGE_DIAG, "SessionReset: model=model_age_nonq.tflite tensor=[1,200,200,3] requiredSamples=${AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES}")
+        Log.i(
+            TAG_AGE_DIAG,
+            "SessionReset: model=model_age_nonq.tflite tensor=[1,200,200,3] requiredSamples=${AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES}"
+        )
         listener.onVerificationProgress(
             VerificationProgress(
                 accessState = AccessControlState.LIVE_PERSON_CHECK,
                 title = "Application Access Restricted",
-                statusMessage = "Checking authorized adult presence...",
-                challengeInstruction = "Hold device steady in front of face.",
-                progressFraction = 0.08f
+                statusMessage = "Guardian authorization required. Running supplementary safety check...",
+                challengeInstruction = "Hold device steady in front of face or enter Guardian PIN.",
+                progressFraction = 0.08f,
+                allowFallback = true
             )
         )
     }
@@ -140,8 +153,9 @@ class UnifiedVerificationAnalyzer(
                 VerificationDecisionInput(
                     facePresent = false,
                     livenessResult = PadLivenessResult.ERROR,
+                    guardianAuthorized = false,
                     verificationDurationMs = elapsedDuration(now),
-                    cameraOrModelError = "On-device verification models unavailable. Use Guardian PIN fallback."
+                    cameraOrModelError = "On-device verification models unavailable; Guardian PIN required."
                 )
             )
             imageProxy.close()
@@ -156,12 +170,15 @@ class UnifiedVerificationAnalyzer(
             emitTerminalDecision(
                 VerificationDecisionInput(
                     facePresent = lastKnownFacePresent,
+                    multipleFaces = lastMultipleFaces,
                     faceQualitySuitable = lastKnownFacePresent && lastFaceQualitySuitable,
+                    faceDetectionResult = lastFaceDetectionResult,
                     ageBand = ageBand,
                     ageConfidence = ageConf,
                     predictedMedianAgeYears = lastAgeAssessment?.medianEstimatedAge,
                     livenessResult = liveRes,
                     livenessConfidence = liveConf,
+                    guardianAuthorized = false,
                     verificationDurationMs = elapsedDuration(now)
                 )
             )
@@ -207,8 +224,9 @@ class UnifiedVerificationAnalyzer(
                         VerificationDecisionInput(
                             facePresent = false,
                             livenessResult = PadLivenessResult.ERROR,
+                            guardianAuthorized = false,
                             verificationDurationMs = elapsedDuration(now),
-                            cameraOrModelError = "Face detection error. Please retry or use Guardian PIN fallback."
+                            cameraOrModelError = "Face detection error; Guardian PIN required."
                         )
                     )
                 }
@@ -227,7 +245,9 @@ class UnifiedVerificationAnalyzer(
     ) {
         if (faces.isEmpty()) {
             lastKnownFacePresent = false
+            lastMultipleFaces = false
             lastFaceQualitySuitable = false
+            lastFaceDetectionResult = "NO_FACE"
             padAggregator.reset()
             ageClassifier.reset()
             lastPadEval = null
@@ -236,8 +256,9 @@ class UnifiedVerificationAnalyzer(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
-                    statusMessage = "Position your face cleanly in front of the camera...",
-                    progressFraction = 0.10f
+                    statusMessage = "Position your face cleanly or enter Guardian PIN.",
+                    progressFraction = 0.10f,
+                    allowFallback = true
                 )
             )
             return
@@ -245,7 +266,9 @@ class UnifiedVerificationAnalyzer(
 
         if (faces.size > 1) {
             lastKnownFacePresent = false
+            lastMultipleFaces = true
             lastFaceQualitySuitable = false
+            lastFaceDetectionResult = "MULTIPLE_FACES"
             padAggregator.reset()
             ageClassifier.reset()
             lastPadEval = null
@@ -254,8 +277,9 @@ class UnifiedVerificationAnalyzer(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
-                    statusMessage = "Multiple faces detected. Ensure only one person is present.",
-                    progressFraction = 0.10f
+                    statusMessage = "Multiple faces detected. Ensure only one person or enter Guardian PIN.",
+                    progressFraction = 0.10f,
+                    allowFallback = true
                 )
             )
             return
@@ -263,6 +287,7 @@ class UnifiedVerificationAnalyzer(
 
         val face = faces.first()
         lastKnownFacePresent = true
+        lastMultipleFaces = false
         if (firstFaceDetectedElapsedMs == 0L) {
             firstFaceDetectedElapsedMs = SystemClock.elapsedRealtime()
         }
@@ -276,13 +301,15 @@ class UnifiedVerificationAnalyzer(
 
         if (widthRatio < MIN_FACE_WIDTH_RATIO) {
             lastFaceQualitySuitable = false
+            lastFaceDetectionResult = "FACE_TOO_SMALL"
             logRejectedFrame("FACE_TOO_SMALL", widthRatio, yaw, roll, leftEye, rightEye, null, nowMs)
             listener.onVerificationProgress(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
                     statusMessage = "Move slightly closer so your face fills the frame.",
-                    progressFraction = 0.18f
+                    progressFraction = 0.18f,
+                    allowFallback = true
                 )
             )
             return
@@ -294,13 +321,15 @@ class UnifiedVerificationAnalyzer(
             rightEye < MIN_EYE_OPEN_PROB
         ) {
             lastFaceQualitySuitable = false
+            lastFaceDetectionResult = "POSE_OR_EYES_UNSUITABLE"
             logRejectedFrame("POSE_OR_EYES_UNSUITABLE", widthRatio, yaw, roll, leftEye, rightEye, null, nowMs)
             listener.onVerificationProgress(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
                     statusMessage = "Look straight ahead with eyes clearly visible.",
-                    progressFraction = 0.22f
+                    progressFraction = 0.22f,
+                    allowFallback = true
                 )
             )
             return
@@ -309,7 +338,22 @@ class UnifiedVerificationAnalyzer(
         if (uprightBitmap == null) return
 
         // 1. Run dual-scale MiniFASNet Presentation Attack Detection (preserved unmodified)
-        val padInference = padDetector.detectSpoof(uprightBitmap, face.boundingBox)
+        val padInference = try {
+            padDetector.detectSpoof(uprightBitmap, face.boundingBox)
+        } catch (_: Exception) {
+            emitTerminalDecision(
+                VerificationDecisionInput(
+                    facePresent = true,
+                    faceQualitySuitable = false,
+                    faceDetectionResult = "PAD_EXCEPTION",
+                    livenessResult = PadLivenessResult.ERROR,
+                    guardianAuthorized = false,
+                    verificationDurationMs = elapsedDuration(nowMs),
+                    cameraOrModelError = "PAD inference error; Guardian PIN required."
+                )
+            )
+            return
+        }
         if (padInference != null) {
             totalPadInferMs += padInference.inferenceMs
             padInferCount++
@@ -320,15 +364,18 @@ class UnifiedVerificationAnalyzer(
         // Immediate spoof termination regardless of apparent age
         if (padEval.isTerminal && padEval.status == PadLivenessResult.SPOOF_PRINT_OR_REPLAY) {
             lastFaceQualitySuitable = true
+            lastFaceDetectionResult = "SINGLE_QUALITY_FACE"
             emitTerminalDecision(
                 VerificationDecisionInput(
                     facePresent = true,
                     faceQualitySuitable = true,
+                    faceDetectionResult = "SINGLE_QUALITY_FACE",
                     ageBand = lastAgeAssessment?.ageBand ?: AgeBandCategory.UNCERTAIN,
                     ageConfidence = lastAgeAssessment?.confidence ?: 0f,
                     predictedMedianAgeYears = lastAgeAssessment?.medianEstimatedAge,
                     livenessResult = PadLivenessResult.SPOOF_PRINT_OR_REPLAY,
                     livenessConfidence = padEval.confidence,
+                    guardianAuthorized = false,
                     verificationDurationMs = elapsedDuration(nowMs)
                 )
             )
@@ -339,8 +386,9 @@ class UnifiedVerificationAnalyzer(
         val ageDiag = ageEstimator.estimateAgeWithDiagnostics(uprightBitmap, face.boundingBox)
         if (ageDiag.qualityRejectionReason != null || ageDiag.predictedAgeYears == null) {
             lastFaceQualitySuitable = false
+            lastFaceDetectionResult = ageDiag.qualityRejectionReason ?: "POOR_QUALITY"
             logRejectedFrame(
-                reason = ageDiag.qualityRejectionReason ?: "AGE_UNAVAILABLE",
+                reason = lastFaceDetectionResult,
                 widthRatio = widthRatio,
                 yaw = yaw,
                 roll = roll,
@@ -354,13 +402,15 @@ class UnifiedVerificationAnalyzer(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
                     statusMessage = "Adjust lighting and look directly toward the screen.",
-                    progressFraction = (padEval.progressFraction * 0.45f + 0.12f).coerceIn(0.12f, 0.60f)
+                    progressFraction = (padEval.progressFraction * 0.45f + 0.12f).coerceIn(0.12f, 0.60f),
+                    allowFallback = true
                 )
             )
             return
         }
 
         lastFaceQualitySuitable = true
+        lastFaceDetectionResult = "SINGLE_QUALITY_FACE"
         totalAgeInferMs += ageDiag.inferenceMs
         ageInferCount++
         diagnosticFrameIndex++
@@ -397,17 +447,18 @@ class UnifiedVerificationAnalyzer(
         val ageAssessment = ageClassifier.addSampleAndEvaluate(ageDiag.predictedAgeYears)
         lastAgeAssessment = ageAssessment
 
-        // Terminal decision when PAD is resolved AND AgeBandClassifier has a non-collecting verdict
         if (padEval.isTerminal && ageAssessment.outcome != AgeBandOutcome.COLLECTING) {
             emitTerminalDecision(
                 VerificationDecisionInput(
                     facePresent = true,
                     faceQualitySuitable = true,
+                    faceDetectionResult = "SINGLE_QUALITY_FACE",
                     ageBand = ageAssessment.ageBand,
                     ageConfidence = ageAssessment.confidence,
                     predictedMedianAgeYears = ageAssessment.medianEstimatedAge,
                     livenessResult = padEval.status,
                     livenessConfidence = padEval.confidence,
+                    guardianAuthorized = false,
                     verificationDurationMs = elapsedDuration(nowMs)
                 )
             )
@@ -424,9 +475,10 @@ class UnifiedVerificationAnalyzer(
             VerificationProgress(
                 accessState = if (padEval.isTerminal) AccessControlState.AGE_BAND_ASSESSMENT else AccessControlState.LIVE_PERSON_CHECK,
                 title = "Application Access Restricted",
-                statusMessage = "Checking authorized adult presence...",
+                statusMessage = "Guardian authorization required. Checking supplementary signals...",
                 challengeInstruction = "Verifying live presence & age band...",
-                progressFraction = combinedFraction
+                progressFraction = combinedFraction,
+                allowFallback = true
             )
         )
     }
@@ -460,29 +512,29 @@ class UnifiedVerificationAnalyzer(
     }
 
     private fun emitTerminalDecision(input: VerificationDecisionInput) {
+        val snapshot = AppProtectionAccessibilityService.getAuthorizationSnapshot()
+        val enrichedInput = input.copy(
+            guardianAuthorized = false,
+            guardianAuthorizationState = snapshot.state,
+            authorizationExpiresAtMs = snapshot.expiresAtMs
+        )
         val decisionStartMs = SystemClock.elapsedRealtime()
-        val result = VerificationDecisionEngine.evaluate(input)
+        val result = VerificationDecisionEngine.evaluate(enrichedInput)
         val decisionMs = (SystemClock.elapsedRealtime() - decisionStartMs).coerceAtLeast(0L)
         isTerminalState = true
 
         logAgeSessionSummary(result)
         logPerfSummary(result, decisionMs)
 
+        // NEVER emits ADULT_VERIFIED or ALLOW from camera/ML alone
         val progress = when (result.finalDecision) {
-            FinalAccessDecision.ALLOW -> VerificationProgress(
-                accessState = AccessControlState.ADULT_VERIFIED,
-                title = "Verification Successful",
-                statusMessage = "Access granted.",
-                progressFraction = 1f,
-                allowFallback = false,
-                verificationResult = result
-            )
             FinalAccessDecision.DENY_CHILD -> VerificationProgress(
                 accessState = AccessControlState.CHILD_DETECTED,
                 title = "Access Restricted",
                 statusMessage = "A child cannot access this protected application.",
                 progressFraction = 0f,
                 allowFallback = false,
+                autoExpandPin = false,
                 verificationResult = result
             )
             FinalAccessDecision.DENY_SPOOF -> VerificationProgress(
@@ -491,24 +543,45 @@ class UnifiedVerificationAnalyzer(
                 statusMessage = "A live person was not detected (photo or screen replay suspected).",
                 progressFraction = 0f,
                 allowFallback = false,
+                autoExpandPin = false,
                 verificationResult = result
             )
             FinalAccessDecision.DENY_NO_FACE -> VerificationProgress(
                 accessState = AccessControlState.VERIFICATION_FAILED,
-                title = "Unable to verify adult access",
-                statusMessage = "No single clear face detected. Position face clearly or use Guardian PIN fallback.",
+                title = "Guardian Authorization Required",
+                statusMessage = result.reason,
                 progressFraction = 0f,
                 allowFallback = true,
+                autoExpandPin = false,
                 verificationResult = result
             )
             FinalAccessDecision.REQUIRE_FALLBACK_PIN,
-            FinalAccessDecision.FAIL_SAFE_DENY -> VerificationProgress(
+            FinalAccessDecision.FAIL_SAFE_DENY -> {
+                val isPermittedCheckDone =
+                    result.ageBand == AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS &&
+                        result.livenessResult == PadLivenessResult.LIVE
+                VerificationProgress(
+                    accessState = AccessControlState.VERIFICATION_FAILED,
+                    title = "Guardian Authorization Required",
+                    statusMessage = if (isPermittedCheckDone) {
+                        "Supplementary check completed. Enter Guardian PIN to unlock this app."
+                    } else {
+                        result.reason
+                    },
+                    progressFraction = if (isPermittedCheckDone) 0.85f else 0f,
+                    allowFallback = true,
+                    autoExpandPin = isPermittedCheckDone,
+                    verificationResult = result
+                )
+            }
+            FinalAccessDecision.ALLOW -> VerificationProgress(
                 accessState = AccessControlState.VERIFICATION_FAILED,
-                title = "Unable to verify adult access",
-                statusMessage = "Unable to confirm authorized 15+ presence. Retry or use Guardian PIN fallback.",
+                title = "Guardian Authorization Required",
+                statusMessage = "Guardian PIN authorization required.",
                 progressFraction = 0f,
                 allowFallback = true,
-                verificationResult = result
+                autoExpandPin = true,
+                verificationResult = result.copy(finalDecision = FinalAccessDecision.REQUIRE_FALLBACK_PIN)
             )
         }
         listener.onVerificationProgress(progress)
@@ -524,7 +597,8 @@ class UnifiedVerificationAnalyzer(
                 Locale.US,
                 "SUMMARY frames=[%s] medianAge=%.2f minimumAge=%.2f maximumAge=%.2f " +
                     "standardDeviation=%.2f childFrameRatio=%.2f ageConfidence=%.2f " +
-                    "finalAgeBand=%s liveness=%s livenessConf=%.2f finalDecision=%s durationMs=%d",
+                    "finalAgeBand=%s liveness=%s livenessConf=%.2f guardianAuthState=%s " +
+                    "expiresAtMs=%d finalDecision=%s reason=\"%s\" durationMs=%d",
                 framesText,
                 assessment?.medianEstimatedAge ?: -1f,
                 assessment?.minEstimatedAge ?: -1f,
@@ -535,9 +609,20 @@ class UnifiedVerificationAnalyzer(
                 result.ageBand,
                 result.livenessResult,
                 result.livenessConfidence,
+                result.guardianAuthorizationState,
+                result.authorizationExpiresAtMs ?: 0L,
                 result.finalDecision,
+                result.reason,
                 result.verificationDurationMs
             )
+        )
+        Log.i(
+            TAG_ACCESS_DIAG,
+            "face=${result.faceDetectionResult} pad=${result.livenessResult} " +
+                "ageBand=${result.ageBand} predictedAge=${result.predictedMedianAgeYears ?: -1f} " +
+                "ageConf=${result.ageConfidence} guardianAuth=${result.guardianAuthorizationState} " +
+                "expiresAtMs=${result.authorizationExpiresAtMs ?: 0L} decision=${result.finalDecision} " +
+                "reason=${result.reason}"
         )
     }
 

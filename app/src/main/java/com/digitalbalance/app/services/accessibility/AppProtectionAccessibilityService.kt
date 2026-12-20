@@ -73,10 +73,18 @@ class AppProtectionAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastOverlayLaunchMs: Long = 0L
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    @Volatile
+    private var currentForegroundPackage: String? = null
+
+    private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingExpiryRunnable: Runnable? = null
+
+    private val screenOffOrShutdownReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN) {
                 accessControlManager.clearAuthorization()
+                cancelExpiryTimer()
                 lastOverlayPackage = null
             }
         }
@@ -86,9 +94,13 @@ class AppProtectionAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "CHILD_SAFETY_PERF"
+        private const val TAG_ACCESS = "ACCESS_CONTROL_DIAG"
         private const val OVERLAY_DEBOUNCE_MS = 450L
 
         val accessControlManager = AccessControlManager()
+
+        @Volatile
+        private var activeServiceInstance: AppProtectionAccessibilityService? = null
 
         @Volatile
         var isServiceConnected: Boolean = false
@@ -98,16 +110,42 @@ class AppProtectionAccessibilityService : AccessibilityService() {
         var lastInterceptLatencyMs: Long = 0L
             private set
 
-        fun authorizePackageTemporarily(packageName: String, @Suppress("UNUSED_PARAMETER") durationMinutes: Int = 1) {
-            accessControlManager.authorizePackageTemporarily(packageName)
+        fun authorizePackageByGuardian(
+            packageName: String,
+            guardianVerified: Boolean,
+            sessionTtlMs: Long = AccessControlManager.DEFAULT_SESSION_TTL_MS
+        ): AuthorizationSession? {
+            val session = accessControlManager.authorizePackageByGuardian(
+                packageName = packageName,
+                guardianVerified = guardianVerified,
+                sessionTtlMs = sessionTtlMs
+            )
+            if (session != null) {
+                activeServiceInstance?.scheduleSessionExpiryCheck(session.packageName, session.expiresAtMs)
+            }
+            return session
+        }
+
+        @Deprecated("Use authorizePackageByGuardian with explicit guardian verification")
+        fun authorizePackageTemporarily(
+            packageName: String,
+            @Suppress("UNUSED_PARAMETER") durationMinutes: Int = 1,
+            guardianVerified: Boolean = false
+        ): Boolean {
+            return authorizePackageByGuardian(packageName, guardianVerified = guardianVerified) != null
         }
 
         fun clearAuthorization() {
             accessControlManager.clearAuthorization()
+            activeServiceInstance?.cancelExpiryTimer()
         }
 
         fun updateAccessState(state: AccessControlState) {
             accessControlManager.updateState(state)
+        }
+
+        fun getAuthorizationSnapshot(targetPackage: String? = null): AuthorizationStatusSnapshot {
+            return accessControlManager.getAuthorizationSnapshot(targetPackage)
         }
 
         /**
@@ -155,6 +193,7 @@ class AppProtectionAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeServiceInstance = this
         isServiceConnected = true
         // Fail closed on service/process restart: never retain stale authorization
         accessControlManager.clearAuthorization()
@@ -164,7 +203,7 @@ class AppProtectionAccessibilityService : AccessibilityService() {
         }
 
         startPreloadingCaches()
-        registerScreenOffReceiver()
+        registerScreenOffAndShutdownReceiver()
     }
 
     private fun startPreloadingCaches() {
@@ -176,29 +215,60 @@ class AppProtectionAccessibilityService : AccessibilityService() {
 
             launch {
                 childSafetyRepository.getSettings().collect { settings ->
-                    isChildModeEnabledFast = settings?.childModeEnabled == true
+                    val enabled = settings?.childModeEnabled == true
+                    isChildModeEnabledFast = enabled
+                    accessControlManager.onProtectionStateChanged(enabled, protectedPackagesFast)
+                    if (!enabled) cancelExpiryTimer()
                 }
             }
             launch {
                 childSafetyRepository.getProtectedApps().collect { apps ->
-                    protectedPackagesFast = apps.filter { it.isProtected }.map { it.packageName }.toSet()
+                    val newSet = apps.filter { it.isProtected }.map { it.packageName }.toSet()
+                    protectedPackagesFast = newSet
+                    accessControlManager.onProtectionStateChanged(isChildModeEnabledFast, newSet)
                 }
             }
         }
     }
 
-    private fun registerScreenOffReceiver() {
+    private fun registerScreenOffAndShutdownReceiver() {
         if (receiverRegistered) return
         try {
-            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SHUTDOWN)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(screenOffOrShutdownReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
-                registerReceiver(screenOffReceiver, filter)
+                registerReceiver(screenOffOrShutdownReceiver, filter)
             }
             receiverRegistered = true
         } catch (_: Exception) {
         }
+    }
+
+    private fun scheduleSessionExpiryCheck(packageName: String, expiresAtMs: Long) {
+        expiryHandler.post {
+            cancelExpiryTimer()
+            val delayMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(50L)
+            val runnable = Runnable {
+                val expired = accessControlManager.expireIfNeeded()
+                val fg = currentForegroundPackage
+                if (expired && isChildModeEnabledFast && fg == packageName && protectedPackagesFast.contains(packageName)) {
+                    Log.i(TAG_ACCESS, "Authorization expired for $packageName; re-displaying restriction.")
+                    lastOverlayPackage = null
+                    launchRestrictionOverlay(packageName, SystemClock.elapsedRealtime())
+                }
+            }
+            pendingExpiryRunnable = runnable
+            expiryHandler.postDelayed(runnable, delayMs)
+        }
+    }
+
+    private fun cancelExpiryTimer() {
+        pendingExpiryRunnable?.let { expiryHandler.removeCallbacks(it) }
+        pendingExpiryRunnable = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -208,6 +278,7 @@ class AppProtectionAccessibilityService : AccessibilityService() {
 
         val eventStartNs = SystemClock.elapsedRealtimeNanos()
         val packageName = event.packageName?.toString() ?: return
+        currentForegroundPackage = packageName
         val isTransient = transientSystemPackages.contains(packageName) || packageName.contains("inputmethod")
 
         val decision = accessControlManager.onWindowStateChanged(
@@ -237,6 +308,25 @@ class AppProtectionAccessibilityService : AccessibilityService() {
             return
         }
 
+        launchRestrictionOverlay(packageName, nowMs)
+
+        val latencyMs = ((SystemClock.elapsedRealtimeNanos() - eventStartNs) / 1_000_000L).coerceAtLeast(0L)
+        lastInterceptLatencyMs = latencyMs
+        Log.d(TAG, "Intercepted protected app $packageName in ${latencyMs}ms")
+
+        serviceScope.launch {
+            try {
+                alertCoordinator.recordChildSafetyEvent(
+                    title = "Protected App Intercepted",
+                    message = "Child Safety Mode intercepted launch of $packageName pending Guardian authorization.",
+                    postSystemNotification = false
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun launchRestrictionOverlay(packageName: String, nowMs: Long) {
         lastOverlayPackage = packageName
         lastOverlayLaunchMs = nowMs
         accessControlManager.updateState(AccessControlState.PROTECTED_APP_DETECTED)
@@ -252,21 +342,6 @@ class AppProtectionAccessibilityService : AccessibilityService() {
         }
         startActivity(intent)
         accessControlManager.updateState(AccessControlState.RESTRICTION_DISPLAYED)
-
-        val latencyMs = ((SystemClock.elapsedRealtimeNanos() - eventStartNs) / 1_000_000L).coerceAtLeast(0L)
-        lastInterceptLatencyMs = latencyMs
-        Log.d(TAG, "Intercepted protected app $packageName in ${latencyMs}ms")
-
-        serviceScope.launch {
-            try {
-                alertCoordinator.recordChildSafetyEvent(
-                    title = "Protected App Intercepted",
-                    message = "Child Safety Mode intercepted launch of $packageName pending verification.",
-                    postSystemNotification = false
-                )
-            } catch (_: Exception) {
-            }
-        }
     }
 
     private fun queryLauncherPackages(): Set<String> {
@@ -291,10 +366,14 @@ class AppProtectionAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         isServiceConnected = false
+        if (activeServiceInstance === this) {
+            activeServiceInstance = null
+        }
+        cancelExpiryTimer()
         accessControlManager.clearAuthorization()
         if (receiverRegistered) {
             try {
-                unregisterReceiver(screenOffReceiver)
+                unregisterReceiver(screenOffOrShutdownReceiver)
             } catch (_: Exception) {
             }
             receiverRegistered = false

@@ -1,10 +1,12 @@
 package com.digitalbalance.app
 
+import com.digitalbalance.app.camera.GuardianAuthorizationState
 import com.digitalbalance.app.services.accessibility.AccessControlManager
 import com.digitalbalance.app.services.accessibility.AccessControlState
 import com.digitalbalance.app.services.accessibility.ForegroundDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,9 +17,14 @@ class AccessControlManagerTest {
     private val launchers = setOf("com.google.android.apps.nexuslauncher", "com.miui.home")
 
     @Test
-    fun testUnauthorizedPackageRequiresProtectionCheck() {
+    fun testUnauthorizedPackageRequiresProtectionCheck_andUnverifiedCallFailsClosed() {
         var now = 1_000L
         val manager = AccessControlManager(clockMs = { now })
+
+        // Calling legacy helper without guardianVerified = true must fail closed
+        assertFalse(manager.authorizePackageTemporarily("com.google.android.youtube"))
+        assertNull(manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = false))
+        assertNull(manager.getAuthorizedPackage())
 
         val decision = manager.onWindowStateChanged(
             packageName = "com.google.android.youtube",
@@ -32,15 +39,15 @@ class AccessControlManagerTest {
     }
 
     @Test
-    fun testAuthorizedPackageAllowsActiveSessionAndRevokesOnHomeExit() {
+    fun testGuardianAuthorizedPackageAllowsActiveSessionAndRevokesOnHomeExit() {
         var now = 1_000L
         val manager = AccessControlManager(clockMs = { now })
 
-        manager.authorizePackageTemporarily("com.google.android.youtube")
+        val session = manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+        assertNotNull(session)
         assertEquals("com.google.android.youtube", manager.getAuthorizedPackage())
         assertEquals(AccessControlState.ACCESS_GRANTED, manager.currentState)
 
-        // Brief launcher handoff (200ms) while target app is opening should keep pending auth
         now += 200L
         assertEquals(
             ForegroundDecision.ALLOW_SYSTEM_EXEMPT,
@@ -48,7 +55,6 @@ class AccessControlManagerTest {
         )
         assertEquals("com.google.android.youtube", manager.getAuthorizedPackage())
 
-        // YouTube opens -> allowed and session becomes active
         now += 300L
         assertEquals(
             ForegroundDecision.ALLOW_AUTHORIZED,
@@ -56,14 +62,12 @@ class AccessControlManagerTest {
         )
         assertTrue(manager.isSessionActiveFor("com.google.android.youtube"))
 
-        // Internal activity switch within YouTube -> still allowed in same session
         now += 2_000L
         assertEquals(
             ForegroundDecision.ALLOW_AUTHORIZED,
             manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
         )
 
-        // User leaves YouTube to launcher -> authorization immediately revoked
         now += 1_000L
         assertEquals(
             ForegroundDecision.ALLOW_SYSTEM_EXEMPT,
@@ -73,7 +77,6 @@ class AccessControlManagerTest {
         assertFalse(manager.isSessionActiveFor("com.google.android.youtube"))
         assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
 
-        // Re-opening YouTube requires verification again
         now += 500L
         assertEquals(
             ForegroundDecision.EVALUATE_PROTECTION,
@@ -86,21 +89,23 @@ class AccessControlManagerTest {
         var now = 1_000L
         val manager = AccessControlManager(clockMs = { now })
 
-        manager.authorizePackageTemporarily("com.google.android.youtube")
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
         now += 200L
         assertEquals(
             ForegroundDecision.ALLOW_AUTHORIZED,
             manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
         )
 
-        // Switching directly to Instagram revokes YouTube auth and evaluates Instagram
         now += 500L
         val decision = manager.onWindowStateChanged("com.instagram.android", selfPkg, launchers, false)
         assertEquals(ForegroundDecision.EVALUATE_PROTECTION, decision)
         assertNull(manager.getAuthorizedPackage())
         assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
+        assertEquals(
+            GuardianAuthorizationState.WRONG_PACKAGE,
+            manager.getAuthorizationSnapshot("com.instagram.android").state
+        )
 
-        // Switching back to YouTube must also evaluate protection
         now += 500L
         assertEquals(
             ForegroundDecision.EVALUATE_PROTECTION,
@@ -109,16 +114,31 @@ class AccessControlManagerTest {
     }
 
     @Test
-    fun testPendingAuthorizationExpiresOnHandoffTimeout() {
+    fun testPendingAuthorizationExpiresOnHandoffTimeoutAndSessionTtl() {
         var now = 1_000L
-        val manager = AccessControlManager(clockMs = { now })
+        val manager = AccessControlManager(clockMs = { now }, defaultSessionTtlMs = 60_000L)
 
-        manager.authorizePackageTemporarily("com.google.android.youtube")
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
         now += AccessControlManager.PENDING_HANDOFF_TIMEOUT_MS + 1L
 
         val decision = manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
         assertEquals(ForegroundDecision.EVALUATE_PROTECTION, decision)
         assertNull(manager.getAuthorizedPackage())
         assertEquals(AccessControlState.ACCESS_REVOKED, manager.currentState)
+
+        // Also expires mid-session once active session TTL elapses
+        manager.authorizePackageByGuardian("com.google.android.youtube", guardianVerified = true)
+        now += 1_000L
+        assertEquals(
+            ForegroundDecision.ALLOW_AUTHORIZED,
+            manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
+        )
+        now += 60_000L
+        assertEquals(
+            ForegroundDecision.EVALUATE_PROTECTION,
+            manager.onWindowStateChanged("com.google.android.youtube", selfPkg, launchers, false)
+        )
+        assertNull(manager.getAuthorizedPackage())
+        assertEquals(GuardianAuthorizationState.EXPIRED, manager.getAuthorizationSnapshot().state)
     }
 }
