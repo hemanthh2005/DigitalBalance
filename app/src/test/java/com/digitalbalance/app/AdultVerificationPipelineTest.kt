@@ -1,13 +1,19 @@
 package com.digitalbalance.app
 
+import com.digitalbalance.app.camera.AgeBandCategory
 import com.digitalbalance.app.camera.AgeBandClassifier
 import com.digitalbalance.app.camera.AgeBandOutcome
+import com.digitalbalance.app.camera.AgeModelMode
+import com.digitalbalance.app.camera.AgeModelRegistry
 import com.digitalbalance.app.camera.LivenessAssessor
 import com.digitalbalance.app.camera.LivenessChallenge
 import com.digitalbalance.app.camera.LivenessFrameObservation
 import com.digitalbalance.app.camera.LivenessStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdultVerificationPipelineTest {
@@ -93,7 +99,47 @@ class AdultVerificationPipelineTest {
     }
 
     @Test
-    fun ageClassifier_identifiesConfidentAdultAndChildAndBorderline() {
+    fun ageClassifier_calibratedProbabilityWindow_matchesPythonPolicy() {
+        val spec = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC
+        val classifier = AgeBandClassifier(requiredSamples = 5)
+
+        val permitted = classifier.evaluateProbabilityWindow(listOf(0.84f, 0.88f, 0.90f, 0.86f, 0.91f), spec)
+        assertEquals(AgeBandOutcome.ADULT, permitted.outcome)
+        assertEquals(AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS, permitted.ageBand)
+
+        val child = classifier.evaluateProbabilityWindow(listOf(0.06f, 0.11f, 0.08f, 0.14f, 0.12f), spec)
+        assertEquals(AgeBandOutcome.CHILD, child.outcome)
+        assertEquals(AgeBandCategory.CHILD_0_TO_14, child.ageBand)
+
+        val borderline = classifier.evaluateProbabilityWindow(listOf(0.41f, 0.48f, 0.44f, 0.50f, 0.45f), spec)
+        assertEquals(AgeBandOutcome.UNCERTAIN, borderline.outcome)
+        assertEquals(AgeBandCategory.UNCERTAIN, borderline.ageBand)
+
+        val highSpread = classifier.evaluateProbabilityWindow(listOf(0.42f, 0.88f, 0.85f, 0.90f, 0.87f), spec)
+        assertEquals(AgeBandOutcome.UNCERTAIN, highSpread.outcome)
+
+        val singleChildDip = classifier.evaluateProbabilityWindow(listOf(0.21f, 0.72f, 0.75f, 0.73f, 0.74f), spec)
+        assertEquals(AgeBandOutcome.UNCERTAIN, singleChildDip.outcome)
+    }
+
+    @Test
+    fun ageClassifier_calibratedInvalidProbabilitySamples_neverClassifyAsAdult() {
+        val spec = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC
+        val classifier = AgeBandClassifier(requiredSamples = 5)
+        assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addProbabilitySampleAndEvaluate(null, spec).outcome)
+        assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addProbabilitySampleAndEvaluate(Float.NaN, spec).outcome)
+        assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addProbabilitySampleAndEvaluate(-0.05f, spec).outcome)
+        assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addProbabilitySampleAndEvaluate(1.05f, spec).outcome)
+
+        assertNull(AgeModelRegistry.logitToCalibratedPermittedProb(Float.NaN, spec))
+        assertNull(AgeModelRegistry.logitToCalibratedPermittedProb(Float.POSITIVE_INFINITY, spec))
+        val mid = AgeModelRegistry.logitToCalibratedPermittedProb(0f, spec)
+        assertNotNull(mid)
+        assertTrue(mid!! in 0.49f..0.51f)
+    }
+
+    @Test
+    fun ageClassifier_legacyRollbackMethodsStillWork() {
         val classifier = AgeBandClassifier(requiredSamples = 4)
 
         val adult = classifier.evaluateWindow(listOf(27f, 29f, 28f, 31f))
@@ -110,14 +156,11 @@ class AdultVerificationPipelineTest {
 
         val adultWithLowDip = classifier.evaluateWindow(listOf(17.5f, 25f, 26f, 27f))
         assertEquals(AgeBandOutcome.UNCERTAIN, adultWithLowDip.outcome)
-    }
 
-    @Test
-    fun ageClassifier_invalidSamples_neverClassifyAsAdult() {
-        val classifier = AgeBandClassifier(requiredSamples = 4)
         assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addSampleAndEvaluate(null).outcome)
         assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addSampleAndEvaluate(Float.NaN).outcome)
         assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addSampleAndEvaluate(-5f).outcome)
         assertEquals(AgeBandOutcome.UNCERTAIN, classifier.addSampleAndEvaluate(200f).outcome)
+        assertEquals("model_age_nonq.tflite", AgeModelRegistry.specFor(AgeModelMode.LEGACY_UTKFACE_REGRESSION_BACKUP).assetFileName)
     }
 }

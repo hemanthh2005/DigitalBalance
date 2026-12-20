@@ -3,6 +3,10 @@ package com.digitalbalance.app
 import com.digitalbalance.app.camera.AgeBandCategory
 import com.digitalbalance.app.camera.AgeBandClassifier
 import com.digitalbalance.app.camera.AgeBandOutcome
+import com.digitalbalance.app.camera.AgeFrameDiagnostic
+import com.digitalbalance.app.camera.AgeModelMode
+import com.digitalbalance.app.camera.AgeModelOutputKind
+import com.digitalbalance.app.camera.AgeModelRegistry
 import com.digitalbalance.app.camera.AuthorizationMethod
 import com.digitalbalance.app.camera.FaceVerificationDecisionInput
 import com.digitalbalance.app.camera.FinalAccessDecision
@@ -24,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.security.MessageDigest
 
 class VerificationDecisionEngineTest {
 
@@ -463,7 +468,7 @@ class VerificationDecisionEngineTest {
         assertEquals(GuardianAuthorizationState.REVOKED, manager.getAuthorizationSnapshot().state)
     }
 
-    // 19. UTKFace 1:1 square crop + bundled TFLite model assets check
+    // 19. UTKFace 1:1 square crop + bundled TFLite model assets & SHA-256 integrity check
     @Test
     fun t19_utkFaceSquareCropAndBundledTfliteModelsValid() {
         val crop = TfliteAgeEstimator.computeUtkFaceAlignedSquareCrop(180, 160, 320, 350, 480, 640)
@@ -471,11 +476,202 @@ class VerificationDecisionEngineTest {
         assertEquals(crop!!.width, crop.height)
 
         val assetsDir = listOf(File("src/main/assets"), File("app/src/main/assets")).first { it.exists() }
-        listOf("model_age_nonq.tflite", "spoof_model_scale_2_7.tflite", "spoof_model_scale_4_0.tflite").forEach { name ->
+        val expectedAssets = listOf(
+            "mobilenet_v3_small_age_band_v1.tflite",
+            "model_age_nonq.tflite",
+            "spoof_model_scale_2_7.tflite",
+            "spoof_model_scale_4_0.tflite"
+        )
+        expectedAssets.forEach { name ->
             val file = File(assetsDir, name)
-            assertTrue(file.exists() && file.length() > 100_000L)
+            assertTrue("Missing TFLite asset $name", file.exists() && file.length() > 100_000L)
             val bytes = file.inputStream().use { ByteArray(8).also { b -> it.read(b) } }
             assertEquals("TFL3", String(bytes, 4, 4, Charsets.US_ASCII))
+        }
+
+        fun sha256Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(8192)
+                var read = input.read(buf)
+                while (read > 0) {
+                    digest.update(buf, 0, read)
+                    read = input.read(buf)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        val activeAsset = File(assetsDir, AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC.assetFileName)
+        assertEquals(3_738_844L, activeAsset.length())
+        assertEquals(AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC.sha256, sha256Hex(activeAsset))
+
+        val backupAsset = File(assetsDir, AgeModelRegistry.LEGACY_UTKFACE_BACKUP_SPEC.assetFileName)
+        assertEquals(4_275_500L, backupAsset.length())
+        assertEquals(AgeModelRegistry.LEGACY_UTKFACE_BACKUP_SPEC.sha256, sha256Hex(backupAsset))
+    }
+
+    // 20. Calibrated MobileNetV3-Small CHILD logit -> CHILD_DENIED with NO PIN
+    @Test
+    fun t20_calibratedChildLogitWindow_returnsChildDeniedWithoutPin() {
+        val spec = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC
+        val probs = listOf(-2.2f, -1.9f, -2.5f, -1.8f, -2.0f).map { rawLogit ->
+            AgeModelRegistry.logitToCalibratedPermittedProb(rawLogit, spec)!!
+        }
+        assertTrue(probs.all { it <= spec.tChild })
+
+        val classifier = AgeBandClassifier(requiredSamples = 5)
+        val assessment = classifier.evaluateProbabilityWindow(probs, spec)
+        assertEquals(AgeBandOutcome.CHILD, assessment.outcome)
+        assertEquals(AgeBandCategory.CHILD_0_TO_14, assessment.ageBand)
+
+        val decision = VerificationDecisionEngine.evaluateFaceVerification(
+            FaceVerificationDecisionInput(
+                facePresent = true,
+                faceQualitySuitable = true,
+                ageBand = assessment.ageBand,
+                ageConfidence = assessment.confidence,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.95f
+            )
+        )
+        assertEquals(FinalAccessDecision.CHILD_DENIED, decision.finalDecision)
+        assertFalse(decision.isAllowed)
+        assertFalse(decision.allowPinFallback)
+    }
+
+    // 21. Calibrated MobileNetV3-Small PERMITTED logit + LIVE PAD -> automatic access
+    @Test
+    fun t21_calibratedPermittedLogitPlusLivePad_allowsAccessWithoutPin() {
+        val spec = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC
+        val probs = listOf(1.6f, 1.9f, 2.1f, 1.8f, 2.0f).map { rawLogit ->
+            AgeModelRegistry.logitToCalibratedPermittedProb(rawLogit, spec)!!
+        }
+        assertTrue(probs.all { it >= spec.tPermitted })
+
+        val classifier = AgeBandClassifier(requiredSamples = 5)
+        val assessment = classifier.evaluateProbabilityWindow(probs, spec)
+        assertEquals(AgeBandOutcome.ADULT, assessment.outcome)
+        assertEquals(AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS, assessment.ageBand)
+
+        val decision = VerificationDecisionEngine.evaluateFaceVerification(
+            FaceVerificationDecisionInput(
+                facePresent = true,
+                faceQualitySuitable = true,
+                ageBand = assessment.ageBand,
+                ageConfidence = assessment.confidence,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.94f,
+                sessionIsCurrent = true,
+                packageMatches = true,
+                verificationDurationMs = 420L
+            )
+        )
+        assertEquals(FinalAccessDecision.ALLOW_PERMITTED_FACE, decision.finalDecision)
+        assertTrue(decision.isAllowed)
+        assertFalse(decision.allowPinFallback)
+    }
+
+    // 22. Calibrated borderline / mixed probability window -> UNCERTAIN_REQUIRE_PIN
+    @Test
+    fun t22_calibratedBorderlineOrNoisyProbabilities_requirePinFallback() {
+        val spec = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC
+        val probs = listOf(0.05f, 0.25f, -0.15f, 0.30f, -0.05f).map { rawLogit ->
+            AgeModelRegistry.logitToCalibratedPermittedProb(rawLogit, spec)!!
+        }
+        val classifier = AgeBandClassifier(requiredSamples = 5)
+        val assessment = classifier.evaluateProbabilityWindow(probs, spec)
+        assertEquals(AgeBandOutcome.UNCERTAIN, assessment.outcome)
+        assertEquals(AgeBandCategory.UNCERTAIN, assessment.ageBand)
+
+        val decision = VerificationDecisionEngine.evaluateFaceVerification(
+            FaceVerificationDecisionInput(
+                facePresent = true,
+                faceQualitySuitable = true,
+                ageBand = assessment.ageBand,
+                ageConfidence = assessment.confidence,
+                livenessResult = PadLivenessResult.LIVE,
+                livenessConfidence = 0.91f
+            )
+        )
+        assertEquals(FinalAccessDecision.UNCERTAIN_REQUIRE_PIN, decision.finalDecision)
+        assertFalse(decision.isAllowed)
+        assertTrue(decision.allowPinFallback)
+    }
+
+    // 23. Age model loading failure and poor crop quality fail closed
+    @Test
+    fun t23_ageModelLoadingErrorAndPoorQuality_failClosed() {
+        val loadErr = AgeFrameDiagnostic(
+            rawOutput = null,
+            calibratedPermittedProb = null,
+            predictedAgeYears = null,
+            modelAssetName = AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC.assetFileName,
+            inputSize = 224,
+            cropWidth = 0,
+            cropHeight = 0,
+            cropAspectRatio = 0f,
+            inputMin = 0f,
+            inputMax = 0f,
+            meanR = 0f,
+            meanG = 0f,
+            meanB = 0f,
+            meanLuma = 0f,
+            qualityRejectionReason = "INTERPRETER_UNAVAILABLE",
+            inferenceMs = 0L
+        )
+        assertTrue(loadErr.isModelError)
+
+        val decision = VerificationDecisionEngine.evaluateFaceVerification(
+            FaceVerificationDecisionInput(
+                facePresent = true,
+                faceQualitySuitable = true,
+                ageBand = AgeBandCategory.PERMITTED_AGE_BAND_15_PLUS,
+                ageConfidence = 0.95f,
+                livenessResult = PadLivenessResult.ERROR,
+                livenessConfidence = 0f,
+                cameraOrModelError = loadErr.qualityRejectionReason
+            )
+        )
+        assertEquals(FinalAccessDecision.UNCERTAIN_REQUIRE_PIN, decision.finalDecision)
+        assertFalse(decision.isAllowed)
+
+        val poorQuality = AgeFrameDiagnostic(
+            rawOutput = null,
+            cropWidth = 224,
+            cropHeight = 224,
+            cropAspectRatio = 1f,
+            inputMin = 0f,
+            inputMax = 0.1f,
+            meanR = 0.04f,
+            meanG = 0.04f,
+            meanB = 0.04f,
+            meanLuma = 0.04f,
+            qualityRejectionReason = "LOW_LIGHT_TOO_DARK",
+            inferenceMs = 1L
+        )
+        assertFalse(poorQuality.isModelError)
+    }
+
+    // 24. Model registry rollback configuration preserves legacy UTKFace spec cleanly
+    @Test
+    fun t24_ageModelRegistryRollbackSpecIntegrity() {
+        val prevMode = AgeModelRegistry.activeMode
+        try {
+            AgeModelRegistry.activeMode = AgeModelMode.CALIBRATED_MOBILENET_V3_SMALL_V1
+            val active = AgeModelRegistry.activeSpec()
+            assertEquals("mobilenet_v3_small_age_band_v1.tflite", active.assetFileName)
+            assertEquals(224, active.inputSize)
+            assertEquals(AgeModelOutputKind.CALIBRATED_PERMITTED_LOGIT, active.outputKind)
+
+            AgeModelRegistry.activeMode = AgeModelMode.LEGACY_UTKFACE_REGRESSION_BACKUP
+            val rollback = AgeModelRegistry.activeSpec()
+            assertEquals("model_age_nonq.tflite", rollback.assetFileName)
+            assertEquals(200, rollback.inputSize)
+            assertEquals(AgeModelOutputKind.LEGACY_SCALED_YEARS, rollback.outputKind)
+            assertEquals(116.0f, rollback.legacyOutputScaleYears, 0.001f)
+        } finally {
+            AgeModelRegistry.activeMode = prevMode
         }
     }
 }

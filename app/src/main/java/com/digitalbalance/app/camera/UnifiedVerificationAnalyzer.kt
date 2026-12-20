@@ -131,10 +131,12 @@ class UnifiedVerificationAnalyzer(
         padAggregator.reset()
         ageClassifier.reset()
 
+        val activeSpec = AgeModelRegistry.activeSpec()
         Log.i(
             TAG_AGE_DIAG,
-            "SessionReset: token=$sessionToken pkg=$targetPackage model=model_age_nonq.tflite " +
-                "tensor=[1,200,200,3] requiredSamples=${AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES}"
+            "SessionReset: token=$sessionToken pkg=$targetPackage model=${activeSpec.assetFileName} " +
+                "mode=${activeSpec.mode} tensor=[1,${activeSpec.inputSize},${activeSpec.inputSize},3] " +
+                "requiredSamples=${AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES}"
         )
         listener.onVerificationProgress(
             VerificationProgress(
@@ -432,9 +434,32 @@ class UnifiedVerificationAnalyzer(
             return
         }
 
-        // 2. Run FP32 UTKFace square-aligned Age-Band estimation with scalar diagnostics
+        // 2. Run on-device Age-Band estimation with scalar diagnostics (zero bitmap retention)
+        val activeSpec = AgeModelRegistry.activeSpec()
         val ageDiag = ageEstimator.estimateAgeWithDiagnostics(uprightBitmap, face.boundingBox)
-        if (ageDiag.qualityRejectionReason != null || ageDiag.predictedAgeYears == null) {
+        if (ageDiag.isModelError) {
+            emitTerminalDecision(
+                sessionToken = sessionToken,
+                targetPackage = targetPackage,
+                input = FaceVerificationDecisionInput(
+                    facePresent = true,
+                    faceQualitySuitable = false,
+                    faceDetectionResult = ageDiag.qualityRejectionReason ?: "AGE_MODEL_ERROR",
+                    livenessResult = PadLivenessResult.ERROR,
+                    sessionIsCurrent = (sessionToken == activeSessionToken),
+                    packageMatches = (targetPackage == activeTargetPackage),
+                    verificationDurationMs = elapsedDuration(nowMs),
+                    cameraOrModelError = "Age classification model unavailable. Retry or use Guardian PIN fallback."
+                )
+            )
+            return
+        }
+
+        val activeScalar: Float? = when (activeSpec.outputKind) {
+            AgeModelOutputKind.CALIBRATED_PERMITTED_LOGIT -> ageDiag.calibratedPermittedProb
+            AgeModelOutputKind.LEGACY_SCALED_YEARS -> ageDiag.predictedAgeYears
+        }
+        if (ageDiag.qualityRejectionReason != null || activeScalar == null) {
             lastFaceQualitySuitable = false
             lastFaceDetectionResult = ageDiag.qualityRejectionReason ?: "POOR_QUALITY"
             logRejectedFrame(
@@ -471,12 +496,16 @@ class UnifiedVerificationAnalyzer(
             TAG_AGE_DIAG,
             String.format(
                 Locale.US,
-                "Frame %d: predictedAge=%.2f rawOutput=%.5f quality=PASS widthRatio=%.3f yaw=%.1f roll=%.1f " +
-                    "eyes=(%.2f,%.2f) crop=%dx%d(aspect=%.2f) tensor=[1,200,200,3] inMin=%.3f inMax=%.3f " +
-                    "meanRGB=(%.3f,%.3f,%.3f) luma=%.3f padLive=%.3f inferMs=%d",
+                "Frame %d: model=%s pPermitted=%.4f predictedAge=%.2f rawOut=%.5f temp=%.3f " +
+                    "widthRatio=%.3f yaw=%.1f roll=%.1f eyes=(%.2f,%.2f) crop=%dx%d(aspect=%.2f) " +
+                    "tensor=[1,%d,%d,3] inMin=%.3f inMax=%.3f meanRGB=(%.3f,%.3f,%.3f) luma=%.3f " +
+                    "padLive=%.3f inferMs=%d",
                 diagnosticFrameIndex,
-                ageDiag.predictedAgeYears,
+                ageDiag.modelAssetName,
+                ageDiag.calibratedPermittedProb ?: -1f,
+                ageDiag.predictedAgeYears ?: -1f,
                 ageDiag.rawOutput ?: -1f,
+                activeSpec.temperature,
                 widthRatio,
                 yaw,
                 roll,
@@ -485,6 +514,8 @@ class UnifiedVerificationAnalyzer(
                 ageDiag.cropWidth,
                 ageDiag.cropHeight,
                 ageDiag.cropAspectRatio,
+                ageDiag.inputSize,
+                ageDiag.inputSize,
                 ageDiag.inputMin,
                 ageDiag.inputMax,
                 ageDiag.meanR,
@@ -496,7 +527,12 @@ class UnifiedVerificationAnalyzer(
             )
         )
 
-        val ageAssessment = ageClassifier.addSampleAndEvaluate(ageDiag.predictedAgeYears)
+        val ageAssessment = when (activeSpec.outputKind) {
+            AgeModelOutputKind.CALIBRATED_PERMITTED_LOGIT ->
+                ageClassifier.addProbabilitySampleAndEvaluate(ageDiag.calibratedPermittedProb, activeSpec)
+            AgeModelOutputKind.LEGACY_SCALED_YEARS ->
+                ageClassifier.addSampleAndEvaluate(ageDiag.predictedAgeYears)
+        }
         lastAgeAssessment = ageAssessment
 
         if (padEval.isTerminal && ageAssessment.outcome != AgeBandOutcome.COLLECTING) {
@@ -630,20 +666,23 @@ class UnifiedVerificationAnalyzer(
 
     private fun logAgeSessionSummary(result: VerificationResult) {
         val frames = ageClassifier.snapshotSamples()
-        val framesText = frames.joinToString(",") { String.format(Locale.US, "%.2f", it) }
+        val framesText = frames.joinToString(",") { String.format(Locale.US, "%.4f", it) }
         val assessment = lastAgeAssessment
+        val activeSpec = AgeModelRegistry.activeSpec()
         Log.i(
             TAG_AGE_DIAG,
             String.format(
                 Locale.US,
-                "SUMMARY frames=[%s] medianAge=%.2f minimumAge=%.2f maximumAge=%.2f " +
-                    "standardDeviation=%.2f childFrameRatio=%.2f ageConfidence=%.2f " +
+                "SUMMARY model=%s frames=[%s] medianProb=%.4f minProb=%.4f maxProb=%.4f " +
+                    "medianAge=%.2f stdDev=%.4f childFrameRatio=%.2f ageConfidence=%.2f " +
                     "finalAgeBand=%s liveness=%s livenessConf=%.2f authMethod=%s " +
                     "finalDecision=%s reason=\"%s\" durationMs=%d",
+                activeSpec.assetFileName,
                 framesText,
+                assessment?.medianPermittedProb ?: -1f,
+                assessment?.minPermittedProb ?: -1f,
+                assessment?.maxPermittedProb ?: -1f,
                 assessment?.medianEstimatedAge ?: -1f,
-                assessment?.minEstimatedAge ?: -1f,
-                assessment?.maxEstimatedAge ?: -1f,
                 assessment?.stdDev ?: -1f,
                 assessment?.childFrameRatio ?: -1f,
                 result.ageConfidence,
@@ -658,8 +697,8 @@ class UnifiedVerificationAnalyzer(
         )
         Log.i(
             TAG_ACCESS_DIAG,
-            "face=${result.faceDetectionResult} pad=${result.livenessResult} " +
-                "ageBand=${result.ageBand} predictedAge=${result.predictedMedianAgeYears ?: -1f} " +
+            "model=${activeSpec.assetFileName} face=${result.faceDetectionResult} pad=${result.livenessResult} " +
+                "ageBand=${result.ageBand} medianProb=${assessment?.medianPermittedProb ?: -1f} " +
                 "ageConf=${result.ageConfidence} authMethod=${result.authorizationMethod} " +
                 "authState=${result.authorizationState} decision=${result.finalDecision} " +
                 "reason=${result.reason}"

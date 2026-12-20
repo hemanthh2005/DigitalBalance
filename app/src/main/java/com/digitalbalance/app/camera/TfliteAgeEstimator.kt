@@ -15,7 +15,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure integer rectangle for unit-testing UTKFace square alignment without Android Rect dependency.
+ * Pure integer rectangle for unit-testing square face alignment without Android Rect dependency.
  */
 data class CropBox(
     val left: Int,
@@ -32,7 +32,10 @@ data class CropBox(
  */
 data class AgeFrameDiagnostic(
     val rawOutput: Float?,
-    val predictedAgeYears: Float?,
+    val calibratedPermittedProb: Float? = null,
+    val predictedAgeYears: Float? = null,
+    val modelAssetName: String = "",
+    val inputSize: Int = 224,
     val cropWidth: Int,
     val cropHeight: Int,
     val cropAspectRatio: Float,
@@ -44,30 +47,37 @@ data class AgeFrameDiagnostic(
     val meanLuma: Float,
     val qualityRejectionReason: String?,
     val inferenceMs: Long
-)
+) {
+    val isModelError: Boolean
+        get() = qualityRejectionReason == "INTERPRETER_UNAVAILABLE" ||
+            qualityRejectionReason == "INVALID_TFLITE_OUTPUT" ||
+            qualityRejectionReason == "INFERENCE_EXCEPTION"
+}
 
 /**
- * On-device TensorFlow Lite age estimation wrapper for `model_age_nonq.tflite` (MIT License).
+ * On-device TensorFlow Lite age-band classifier wrapper supporting rollback via [AgeModelRegistry].
  *
- * Verified model contract (`Age_Estimation_(W1).ipynb`):
- * - Input tensor: `float32[1, 200, 200, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
- * - Output tensor: `float32[1, 1]` scalar scaled by `116.0f` -> apparent years
- * - Training images: `UTKFace` (`utkface_aligned_cropped` 1:1 square portraits including forehead & chin)
+ * Active calibrated model (`mobilenet_v3_small_age_band_v1.tflite`, LAGENDA CC BY 2.0):
+ * - Input tensor: `float32[1, 224, 224, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
+ * - Crop alignment: Aspect-preserving 1:1 square aligned portrait (`1.18x`, `-6%` forehead shift)
+ * - Output tensor: `float32[1, 1]` raw binary logit calibrated via `sigmoid((logit + bias) / T)`
  *
  * Privacy guarantee:
  * - All cropped bitmaps live strictly in volatile RAM during single-frame inference and are
  *   immediately recycled. No face images or embeddings are ever saved or transmitted.
  */
-class TfliteAgeEstimator(context: Context) {
+class TfliteAgeEstimator(
+    context: Context,
+    private val modelSpecProvider: () -> AgeModelSpec = { AgeModelRegistry.activeSpec() }
+) {
 
     companion object {
         private const val TAG = "VERIFICATION_PERF"
-        private const val MODEL_ASSET_NAME = "model_age_nonq.tflite"
-        const val INPUT_SIZE = 200
+        const val INPUT_SIZE = 224
         const val OUTPUT_SCALE_YEARS = 116f
 
-        private const val UTKFACE_SQUARE_EXPANSION = 1.18f
-        private const val UTKFACE_FOREHEAD_SHIFT_RATIO = 0.06f
+        private const val SQUARE_EXPANSION = 1.18f
+        private const val FOREHEAD_SHIFT_RATIO = 0.06f
         const val MIN_MEAN_LUMA = 0.14f
         const val MAX_MEAN_LUMA = 0.90f
         const val MIN_DYNAMIC_RANGE = 0.15f
@@ -78,17 +88,21 @@ class TfliteAgeEstimator(context: Context) {
         private var sharedInterpreter: Interpreter? = null
 
         @Volatile
+        private var loadedAssetName: String? = null
+
+        @Volatile
         var lastModelInitMs: Long = 0L
             private set
 
         fun warmUp(context: Context) {
-            getOrCreateInterpreter(context.applicationContext)
+            val appCtx = context.applicationContext
+            getOrCreateInterpreter(appCtx, AgeModelRegistry.activeSpec())
         }
 
         /**
          * Computes a 1:1 aspect-preserving square crop centered around the face and slightly
-         * shifted upward toward the forehead/hairline to match UTKFace aligned portrait framing
-         * instead of squeezing a tall rectangular ML Kit face box directly into 200x200.
+         * shifted upward toward the forehead/hairline to match the aligned portrait framing
+         * used during model training and evaluation.
          */
         fun computeUtkFaceAlignedSquareCrop(
             boxLeft: Int,
@@ -104,12 +118,12 @@ class TfliteAgeEstimator(context: Context) {
             if (boxW < 16 || boxH < 16) return null
 
             val maxSquareSide = min(imageWidth, imageHeight)
-            val side = (max(boxW, boxH) * UTKFACE_SQUARE_EXPANSION)
+            val side = (max(boxW, boxH) * SQUARE_EXPANSION)
                 .toInt()
                 .coerceIn(24, maxSquareSide)
 
             val centerX = boxLeft + boxW * 0.5f
-            val centerY = boxTop + boxH * 0.5f - (boxH * UTKFACE_FOREHEAD_SHIFT_RATIO)
+            val centerY = boxTop + boxH * 0.5f - (boxH * FOREHEAD_SHIFT_RATIO)
 
             var left = (centerX - side * 0.5f).toInt()
             var top = (centerY - side * 0.5f).toInt()
@@ -125,13 +139,24 @@ class TfliteAgeEstimator(context: Context) {
             return CropBox(left = left, top = top, right = right, bottom = bottom)
         }
 
-        private fun getOrCreateInterpreter(appContext: Context): Interpreter? {
-            sharedInterpreter?.let { return it }
+        private fun getOrCreateInterpreter(appContext: Context, spec: AgeModelSpec): Interpreter? {
+            sharedInterpreter?.let { existing ->
+                if (loadedAssetName == spec.assetFileName) return existing
+            }
             synchronized(interpreterLock) {
-                sharedInterpreter?.let { return it }
+                sharedInterpreter?.let { existing ->
+                    if (loadedAssetName == spec.assetFileName) return existing
+                    try {
+                        existing.close()
+                    } catch (_: Exception) {
+                    }
+                    sharedInterpreter = null
+                    loadedAssetName = null
+                }
+
                 val startMs = SystemClock.elapsedRealtime()
                 val loaded = try {
-                    val assetFd = appContext.assets.openFd(MODEL_ASSET_NAME)
+                    val assetFd = appContext.assets.openFd(spec.assetFileName)
                     FileInputStream(assetFd.fileDescriptor).use { fis ->
                         val mappedByteBuffer = fis.channel.map(
                             FileChannel.MapMode.READ_ONLY,
@@ -141,33 +166,60 @@ class TfliteAgeEstimator(context: Context) {
                         val options = Interpreter.Options().apply {
                             setNumThreads(4)
                         }
-                        Interpreter(mappedByteBuffer, options)
+                        val interpreter = Interpreter(mappedByteBuffer, options)
+                        val inShape = interpreter.getInputTensor(0).shape()
+                        val outShape = interpreter.getOutputTensor(0).shape()
+                        val expectedIn = intArrayOf(1, spec.inputSize, spec.inputSize, 3)
+                        val expectedOut = intArrayOf(1, 1)
+                        if (!inShape.contentEquals(expectedIn) || !outShape.contentEquals(expectedOut)) {
+                            interpreter.close()
+                            null
+                        } else {
+                            interpreter
+                        }
                     }
                 } catch (_: Exception) {
                     null
                 }
                 lastModelInitMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
-                Log.d(TAG, "TFLite age model init=${lastModelInitMs}ms ready=${loaded != null}")
-                sharedInterpreter = loaded
+                Log.d(
+                    TAG,
+                    "TFLite age model asset=${spec.assetFileName} init=${lastModelInitMs}ms ready=${loaded != null}"
+                )
+                if (loaded != null) {
+                    sharedInterpreter = loaded
+                    loadedAssetName = spec.assetFileName
+                }
                 return loaded
             }
         }
     }
 
     private val appContext = context.applicationContext
-    private val inputBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(4 * INPUT_SIZE * INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
-    private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+
+    @Volatile
+    private var bufferSizeDim: Int = 0
+    private var inputBuffer: ByteBuffer? = null
+    private var pixels: IntArray = IntArray(0)
 
     @Volatile
     var lastInferenceMs: Long = 0L
         private set
 
     val isReady: Boolean
-        get() = getOrCreateInterpreter(appContext) != null
+        get() = getOrCreateInterpreter(appContext, modelSpecProvider()) != null
 
     init {
-        getOrCreateInterpreter(appContext)
+        getOrCreateInterpreter(appContext, modelSpecProvider())
+    }
+
+    private fun ensureScratchBuffers(inputSize: Int): ByteBuffer {
+        if (inputSize != bufferSizeDim || inputBuffer == null) {
+            inputBuffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3).order(ByteOrder.nativeOrder())
+            pixels = IntArray(inputSize * inputSize)
+            bufferSizeDim = inputSize
+        }
+        return inputBuffer!!
     }
 
     fun estimateAge(uprightBitmap: Bitmap, faceBoundingBox: Rect): Float? {
@@ -175,13 +227,17 @@ class TfliteAgeEstimator(context: Context) {
     }
 
     /**
-     * Performs UTKFace-aligned square crop + exposure/contrast quality gate + TFLite FP32 inference,
-     * returning scalar diagnostics alongside the predicted age (without retaining any bitmap).
+     * Performs 1:1 aligned square face crop + lighting/contrast gate + TFLite FP32 inference,
+     * returning scalar non-PII diagnostics (including calibrated P(15+) for the active model
+     * or estimated years when rolled back to the legacy model).
      */
     fun estimateAgeWithDiagnostics(
         uprightBitmap: Bitmap,
         faceBoundingBox: Rect
     ): AgeFrameDiagnostic {
+        val spec = modelSpecProvider()
+        val inputSize = spec.inputSize
+
         val crop = computeUtkFaceAlignedSquareCrop(
             boxLeft = faceBoundingBox.left,
             boxTop = faceBoundingBox.top,
@@ -191,7 +247,8 @@ class TfliteAgeEstimator(context: Context) {
             imageHeight = uprightBitmap.height
         ) ?: return AgeFrameDiagnostic(
             rawOutput = null,
-            predictedAgeYears = null,
+            modelAssetName = spec.assetFileName,
+            inputSize = inputSize,
             cropWidth = 0,
             cropHeight = 0,
             cropAspectRatio = 0f,
@@ -209,9 +266,10 @@ class TfliteAgeEstimator(context: Context) {
         val cropH = crop.height
         val aspect = cropW.toFloat() / cropH.coerceAtLeast(1).toFloat()
 
-        val activeInterpreter = getOrCreateInterpreter(appContext) ?: return AgeFrameDiagnostic(
+        val activeInterpreter = getOrCreateInterpreter(appContext, spec) ?: return AgeFrameDiagnostic(
             rawOutput = null,
-            predictedAgeYears = null,
+            modelAssetName = spec.assetFileName,
+            inputSize = inputSize,
             cropWidth = cropW,
             cropHeight = cropH,
             cropAspectRatio = aspect,
@@ -230,10 +288,11 @@ class TfliteAgeEstimator(context: Context) {
         var resized: Bitmap? = null
         return try {
             cropped = Bitmap.createBitmap(uprightBitmap, crop.left, crop.top, cropW, cropH)
-            resized = Bitmap.createScaledBitmap(cropped, INPUT_SIZE, INPUT_SIZE, true)
+            resized = Bitmap.createScaledBitmap(cropped, inputSize, inputSize, true)
 
-            resized.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-            inputBuffer.rewind()
+            val buffer = ensureScratchBuffers(inputSize)
+            resized.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+            buffer.rewind()
 
             var minVal = Float.POSITIVE_INFINITY
             var maxVal = Float.NEGATIVE_INFINITY
@@ -257,11 +316,11 @@ class TfliteAgeEstimator(context: Context) {
                 sumG += g
                 sumB += b
 
-                inputBuffer.putFloat(r)
-                inputBuffer.putFloat(g)
-                inputBuffer.putFloat(b)
+                buffer.putFloat(r)
+                buffer.putFloat(g)
+                buffer.putFloat(b)
             }
-            inputBuffer.rewind()
+            buffer.rewind()
 
             val n = pixels.size.toDouble()
             val meanR = (sumR / n).toFloat()
@@ -279,7 +338,8 @@ class TfliteAgeEstimator(context: Context) {
             if (qualityIssue != null) {
                 return AgeFrameDiagnostic(
                     rawOutput = null,
-                    predictedAgeYears = null,
+                    modelAssetName = spec.assetFileName,
+                    inputSize = inputSize,
                     cropWidth = cropW,
                     cropHeight = cropH,
                     cropAspectRatio = aspect,
@@ -296,21 +356,48 @@ class TfliteAgeEstimator(context: Context) {
 
             val output = Array(1) { FloatArray(1) }
             synchronized(interpreterLock) {
-                activeInterpreter.run(inputBuffer, output)
+                activeInterpreter.run(buffer, output)
             }
             val durationMs = (SystemClock.elapsedRealtime() - inferStartMs).coerceAtLeast(0L)
             lastInferenceMs = durationMs
 
             val rawScalar = output[0][0]
-            val estimatedAge = if (rawScalar.isNaN() || rawScalar.isInfinite()) {
-                null
+            if (rawScalar.isNaN() || rawScalar.isInfinite()) {
+                return AgeFrameDiagnostic(
+                    rawOutput = null,
+                    modelAssetName = spec.assetFileName,
+                    inputSize = inputSize,
+                    cropWidth = cropW,
+                    cropHeight = cropH,
+                    cropAspectRatio = aspect,
+                    inputMin = minVal,
+                    inputMax = maxVal,
+                    meanR = meanR,
+                    meanG = meanG,
+                    meanB = meanB,
+                    meanLuma = meanLuma,
+                    qualityRejectionReason = "INVALID_TFLITE_OUTPUT",
+                    inferenceMs = durationMs
+                )
+            }
+
+            val calibratedProb = if (spec.outputKind == AgeModelOutputKind.CALIBRATED_PERMITTED_LOGIT) {
+                AgeModelRegistry.logitToCalibratedPermittedProb(rawScalar, spec)
             } else {
-                rawScalar * OUTPUT_SCALE_YEARS
+                null
+            }
+            val legacyYears = if (spec.outputKind == AgeModelOutputKind.LEGACY_SCALED_YEARS) {
+                rawScalar * spec.legacyOutputScaleYears
+            } else {
+                null
             }
 
             AgeFrameDiagnostic(
-                rawOutput = if (rawScalar.isNaN() || rawScalar.isInfinite()) null else rawScalar,
-                predictedAgeYears = estimatedAge,
+                rawOutput = rawScalar,
+                calibratedPermittedProb = calibratedProb,
+                predictedAgeYears = legacyYears,
+                modelAssetName = spec.assetFileName,
+                inputSize = inputSize,
                 cropWidth = cropW,
                 cropHeight = cropH,
                 cropAspectRatio = aspect,
@@ -320,13 +407,14 @@ class TfliteAgeEstimator(context: Context) {
                 meanG = meanG,
                 meanB = meanB,
                 meanLuma = meanLuma,
-                qualityRejectionReason = if (estimatedAge == null) "INVALID_TFLITE_OUTPUT" else null,
+                qualityRejectionReason = null,
                 inferenceMs = durationMs
             )
         } catch (_: Exception) {
             AgeFrameDiagnostic(
                 rawOutput = null,
-                predictedAgeYears = null,
+                modelAssetName = spec.assetFileName,
+                inputSize = inputSize,
                 cropWidth = cropW,
                 cropHeight = cropH,
                 cropAspectRatio = aspect,

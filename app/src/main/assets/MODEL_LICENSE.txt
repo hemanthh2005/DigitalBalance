@@ -1,45 +1,54 @@
 # On-Device Model Attribution & Verification Model Cards
 
-## 1. Age-Band Estimation Model (`model_age_nonq.tflite`)
-- Model File: `model_age_nonq.tflite` (4,275,500 bytes, TFLite FlatBuffer `TFL3`)
-- Replaces prior quantized `model_age_q.tflite` (2,144,480 bytes) for higher floating-point precision.
-- Source Repository: https://github.com/shubham0204/Age-Gender_Estimation_TF-Android
-- Upstream Asset URL: https://raw.githubusercontent.com/shubham0204/Age-Gender_Estimation_TF-Android/master/app/src/main/assets/model_age_nonq.tflite
-- Training Dataset: UTKFace (aligned & tightly cropped faces; 14k train / 6k test split)
-- License: MIT License
+## 1. Active Age-Band Classification Model (`mobilenet_v3_small_age_band_v1.tflite`)
+- Model File: `mobilenet_v3_small_age_band_v1.tflite` (`3,738,844` bytes, TFLite FlatBuffer `TFL3`)
+- SHA-256: `530d30da5962039bd6ba1f2e933d7a3990407271d78cfacc21f5fd15fda08ccb`
+- Training Version / Config: `lagenda_ccby2_pure_v1` (`AgeModelRegistry.MOBILENET_V3_SMALL_V1_SPEC`)
+- Base Backbone & Weights: `MobileNetV3-Small` (`alpha=1.0`), ImageNet-pretrained Keras Applications weights (Apache License 2.0)
+- Fine-Tuning Dataset: Curated pure `LAGENDA` (`uaebn/lagenda` mirror of LayerTeam LAGENDA, sourced from Google Open Images v6, **CC BY 2.0**), `1,269` train / `317` val / `318` person-disjoint test faces across `1,338` YuNet+SFace/photo clusters (`cos >= 0.60`, `dHash <= 3`).
 
-### Technical Specification
-- Architecture: Custom CNN (Conv2D + BatchNormalization + LeakyReLU + Dense regression head)
-- Input Tensor: `float32[1, 200, 200, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
-- Crop Alignment: Aspect-preserving 1:1 square UTKFace-aligned head portrait (`1.18x` max face dimension, shifted `-6%` vertically for forehead/hairline framing) + lighting/dynamic-range gate
-- Output Tensor: `float32[1, 1]` scalar multiplied by `116.0f` for continuous predicted years `[0, 116]`
-- Reported Upstream Evaluation: MAE = 2.425 years reported in README, **HOWEVER** inspection of upstream `Age_Estimation_(W1).ipynb` shows `tf.data.Dataset.list_files('data/utkface23k/*', shuffle=True)` (`reshuffle_each_iteration=True` default) without `.cache()` or fixed `seed` before `test_ds = take(...)` / `train_ds = skip(...)`, causing train/test overlap and invalidating the reported MAE as a clean held-out metric.
+### Technical Specification & Calibration
+- Input Tensor: `float32[1, 224, 224, 3]` RGB normalized to `[0.0f, 1.0f]` (internal `Rescaling(2.0, -1.0)` inside graph)
+- Preprocessing Version: `square_1.18x_forehead_-0.06_bilinear_v1` (`computeUtkFaceAlignedSquareCrop`, dynamic range / luma gate `0.14..0.90`, `range >= 0.15`)
+- Output Tensor: `float32[1, 1]` raw binary logit (`CHILD 0–14` vs `PERMITTED 15+`)
+- Temperature Calibration: `T = 1.1903699f`, `logitBias = 0.0f` -> `pPermitted = sigmoid(logit / T)`
+- Multi-Frame Abstention Policy (`5` quality frames):
+  - `CHILD_0_TO_14`: median `pPermitted <= 0.28` with majority `> 50%` child frames, OR `>= 60%` frames `<= 0.18` with median `<= 0.34` -> `CHILD_DENIED` (no PIN/Retry)
+  - `PERMITTED_AGE_BAND_15_PLUS`: ALL frames `pPermitted >= 0.49`, median `>= 0.64`, mean `>= 0.62`, Q25 `>= 0.59`, `stdDev <= 0.14`, `spread <= 0.32`, ZERO frames `<= 0.28` -> auto-allow ONLY when `PAD == LIVE`
+  - `UNCERTAIN`: everything else -> `UNCERTAIN_REQUIRE_PIN` (Retry + PBKDF2 Guardian PIN fallback)
 
-### Known Limitations & Safety Calibration
-- UTKFace is skewed heavily toward adult ages (20–40) with sparser representation for young children (`0–14`), noisy wild labels, and varying mobile front-camera lighting/skin-tone coverage.
-- Because continuous regression on `model_age_nonq.tflite` is NOT a dedicated `0–14 vs 15+` classifier, DigitalBalance enforces a conservative 5-frame stability policy (`CHILD < 18.0` median, `UNCERTAIN [18.0, 25.0)` → Guardian PIN fallback with rate-limiting, `PERMITTED >= 25.0` & `min >= 21.0` & `stdDev <= 4.5`) paired with mandatory `AGE_MODEL_DIAGNOSTICS` telemetry, while recommending replacement with a person-disjoint binary `0–14 vs 15+` classifier when a verified dataset is available.
-- Age-band estimation does NOT prove legal adulthood or identity.
+### Independently Evaluated 5-Frame Performance (Pre-Hardware Deployment)
+- **Held-Out Person-Disjoint LAGENDA Test (`N=318`, `222` clusters)**:
+  - `0–14` Child FAR: `2.52%` (`4/159`) — `0–5`: `0.00%` (`0/47`), `6–10`: `3.33%` (`2/60`), `11–14`: `3.85%` (`2/52`); Child Recall: `69.18%` (`110/159`)
+  - `15+` Permitted Recall: `37.74%` (`60/159`), `93.75%` precision (`51.57%` abstained to PIN fallback, `10.69%` false child)
+- **External Unseen Longitudinal FG-NET (`N=1,002`, `82` explicit subjects, CC BY-NC 4.0)**:
+  - `0–14` Child FAR: `6.97%` (`38/545`) — `0–5`: `0.43%` (`1/233`), `6–10`: `4.49%` (`8/178`), `11–14`: `21.64%` (`29/134`); Child Recall: `59.82%` (`326/545`, `96.74%` precision)
+  - `15+` Permitted Recall: `59.74%` (`273/457`, `87.78%` precision, `2.41%` false child)
+- **Keras-vs-TFLite Conversion Parity**: `max_abs_diff = 2.53e-05`; host CPU inference latency `p50 = 1.49 ms` (`p95 = 1.77 ms`).
+- **Known Limitations**: Age-band estimation does NOT prove legal adulthood or identity. Still-image benchmarks do not substitute for physical mobile camera testing (`NOT TESTED` on physical handset in this session). Conservative thresholds prioritize low Child FAR at the cost of routing borderline teens (`11–17`) and some adults to Guardian PIN fallback (`51.57%` Uncertain on LAGENDA `15+`).
 
 ---
 
-## 2. Presentation Attack Detection / Anti-Spoofing Models
+## 2. Preserved Rollback Age Model Backup (`model_age_nonq.tflite`)
+- Model File: `model_age_nonq.tflite` (`4,275,500` bytes, TFLite FlatBuffer `TFL3`)
+- SHA-256: `870609353f25a3f6af4f1b815ac4c09a4a086e2a2f5c1109e28286bb6d410efe`
+- Source Repository: https://github.com/shubham0204/Age-Gender_Estimation_TF-Android (MIT License, UTKFace continuous regression `float32[1, 200, 200, 3]` -> `years / 116`)
+- Status: Retained untouched strictly as an internal rollback fallback (`AgeModelRegistry.activeMode = AgeModelMode.LEGACY_UTKFACE_REGRESSION_BACKUP`). Measured legacy 5-frame Child FAR on held-out `LAGENDA`: `35.22%` (`6–10`: `48.33%`) and on `FG-NET`: `20.37%` (`6–10`: `22.47%`).
+
+---
+
+## 3. Presentation Attack Detection / Anti-Spoofing Models (Preserved Unmodified)
 - Model Files:
   - `spoof_model_scale_2_7.tflite` (5,979,004 bytes, TFLite FlatBuffer `TFL3`)
   - `spoof_model_scale_4_0.tflite` (6,433,552 bytes, TFLite FlatBuffer `TFL3`)
 - Upstream Origin: MiniVision Silent-Face-Anti-Spoofing (`MiniFASNetV2` / `MiniFASNetV1SE`)
   - https://github.com/minivision-ai/Silent-Face-Anti-Spoofing
 - Android TFLite Conversion Source: `shubham0204/OnDevice-Face-Recognition-Android`
-  - https://raw.githubusercontent.com/shubham0204/OnDevice-Face-Recognition-Android/main/app/src/main/assets/spoof_model_scale_2_7.tflite
-  - https://raw.githubusercontent.com/shubham0204/OnDevice-Face-Recognition-Android/main/app/src/main/assets/spoof_model_scale_4_0.tflite
 - License: Apache License 2.0
 
 ### Technical Specification
-- Input Tensors: `float32[1, 80, 80, 3]` in **BGR** channel order with values in `[0.0f, 255.0f]` (unnormalized `CastOp(FLOAT32)`)
-- Multi-Scale Crops: Centered square-expanded face crops at scale `2.7f` and `4.0f` capturing facial texture plus surrounding edges/bezel/paper boundaries
+- Input Tensors: `float32[1, 80, 80, 3]` in **BGR** channel order with values in `[0.0f, 255.0f]` (`CastOp(FLOAT32)`)
+- Multi-Scale Crops: Centered square-expanded face crops at scale `2.7f` and `4.0f`
 - Output Tensors: `float32[1, 3]` logits -> `softmax` probabilities `[spoof_0, live_1, spoof_2]` fused by averaging both scales
-- Reported Upstream Reference: ~84M FLOPs (`MiniFASNet`), designed for real-time mobile CPU inference (~20–35 ms class on modern mobile SoCs)
-
-### Known Limitations
-- RGB-only passive PAD can still be challenged by severe backlighting, extreme motion blur, very low-resolution front cameras, or ultra-high-resolution close-up OLED replays.
-- To mitigate single-frame variance, `PadAggregator` evaluates multiple live frames and fails closed if any frame exhibits clear spoof probability (`>= 0.55f`) or insufficient live confidence (`< 0.72f`).
-- No facial frames, crops, or biometric embeddings are saved to disk or transmitted over the network.
+- Failure Handling: `PadAggregator` evaluates live frames and fails closed if spoof probability `>= 0.55f` or live confidence `< 0.72f`.
+- Privacy: No facial frames, crops, or biometric embeddings are saved to disk or transmitted over the network.
