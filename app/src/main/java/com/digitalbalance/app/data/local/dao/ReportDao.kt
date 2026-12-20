@@ -18,6 +18,9 @@ interface ReportDao {
     @Query("SELECT * FROM reports ORDER BY reportDate DESC LIMIT 30")
     fun getRecentReports(): Flow<List<ReportEntity>>
 
+    @Query("SELECT * FROM reports ORDER BY reportDate DESC LIMIT 7")
+    suspend fun getRecentReportsSync(): List<ReportEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateReport(report: ReportEntity)
 }

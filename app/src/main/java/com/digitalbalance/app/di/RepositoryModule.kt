@@ -1,10 +1,12 @@
 package com.digitalbalance.app.di
 
+import com.digitalbalance.app.data.remote.FirestoreSyncRepository
 import com.digitalbalance.app.data.repository.AuthRepositoryImpl
 import com.digitalbalance.app.data.repository.ChildSafetyRepositoryImpl
 import com.digitalbalance.app.data.repository.UsageRepositoryImpl
 import com.digitalbalance.app.domain.repository.AuthRepository
 import com.digitalbalance.app.domain.repository.ChildSafetyRepository
+import com.digitalbalance.app.domain.repository.CloudSyncRepository
 import com.digitalbalance.app.domain.repository.UsageRepository
 import dagger.Binds
 import dagger.Module
@@ -27,4 +29,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindChildSafetyRepository(impl: ChildSafetyRepositoryImpl): ChildSafetyRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindCloudSyncRepository(impl: FirestoreSyncRepository): CloudSyncRepository
 }

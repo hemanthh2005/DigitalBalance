@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.digitalbalance.app.domain.repository.AuthRepository
 import com.digitalbalance.app.domain.repository.AuthResult
+import com.digitalbalance.app.domain.repository.CloudSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,23 +20,25 @@ data class AuthUiState(
 
 @HiltViewModel
 class AuthViewModel @Inject constructor(
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val cloudSyncRepository: CloudSyncRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
     fun login(email: String, pass: String) {
-        if (email.isBlank() || pass.isBlank()) {
-            _uiState.value = AuthUiState(errorMessage = "Please fill in all fields")
-            return
-        }
+        if (_uiState.value.isLoading) return
 
         viewModelScope.launch {
             _uiState.value = AuthUiState(isLoading = true)
             when (val result = authRepository.login(email, pass)) {
                 is AuthResult.Success -> {
                     _uiState.value = AuthUiState(isSuccess = true)
+                    launch {
+                        cloudSyncRepository.restoreCloudSettingsIfNewer()
+                        cloudSyncRepository.syncAllUserData(manualTrigger = false)
+                    }
                 }
                 is AuthResult.Error -> {
                     _uiState.value = AuthUiState(errorMessage = result.message)
@@ -45,21 +48,25 @@ class AuthViewModel @Inject constructor(
     }
 
     fun signUp(email: String, pass: String, displayName: String) {
-        if (email.isBlank() || pass.isBlank()) {
-            _uiState.value = AuthUiState(errorMessage = "Please fill in all fields")
-            return
-        }
+        if (_uiState.value.isLoading) return
 
         viewModelScope.launch {
             _uiState.value = AuthUiState(isLoading = true)
             when (val result = authRepository.signUp(email, pass, displayName)) {
                 is AuthResult.Success -> {
                     _uiState.value = AuthUiState(isSuccess = true)
+                    launch {
+                        cloudSyncRepository.syncAllUserData(manualTrigger = false)
+                    }
                 }
                 is AuthResult.Error -> {
                     _uiState.value = AuthUiState(errorMessage = result.message)
                 }
             }
         }
+    }
+
+    fun clearError() {
+        _uiState.value = _uiState.value.copy(errorMessage = null)
     }
 }

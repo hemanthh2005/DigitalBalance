@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedInOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function hasNoForbiddenSensitiveKeys(data) {
+      return !data.keys().hasAny([
+        'guardianPinHash',
+        'guardianPin',
+        'pin',
+        'password',
+        'faceImage',
+        'faceEmbedding',
+        'biometricTemplate'
+      ]);
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /usage/{docId} {
+        allow read: if isSignedInOwner(userId);
+        allow create, update: if isSignedInOwner(userId) && hasNoForbiddenSensitiveKeys(request.resource.data);
+        allow delete: if isSignedInOwner(userId);
+      }
+
+      match /reports/{docId} {
+        allow read: if isSignedInOwner(userId);
+        allow create, update: if isSignedInOwner(userId) && hasNoForbiddenSensitiveKeys(request.resource.data);
+        allow delete: if isSignedInOwner(userId);
+      }
+
+      match /recommendations/{docId} {
+        allow read: if isSignedInOwner(userId);
+        allow create, update: if isSignedInOwner(userId) && hasNoForbiddenSensitiveKeys(request.resource.data);
+        allow delete: if isSignedInOwner(userId);
+      }
+
+      match /notifications/{docId} {
+        allow read: if isSignedInOwner(userId);
+        allow create, update: if isSignedInOwner(userId) && hasNoForbiddenSensitiveKeys(request.resource.data);
+        allow delete: if isSignedInOwner(userId);
+      }
+
+      match /meta/{docId} {
+        allow read: if isSignedInOwner(userId);
+        allow create, update: if isSignedInOwner(userId)
+          && docId == 'settings'
+          && hasNoForbiddenSensitiveKeys(request.resource.data);
+        allow delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

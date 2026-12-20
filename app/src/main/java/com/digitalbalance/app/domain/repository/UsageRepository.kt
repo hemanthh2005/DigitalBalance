@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 interface UsageRepository {
     fun getTodayUsage(): Flow<List<AppUsageEntity>>
     fun getUsageForDate(date: String): Flow<List<AppUsageEntity>>
+    suspend fun getUsageForDateRangeSync(startDate: String, endDate: String): List<AppUsageEntity>
     suspend fun refreshUsageForToday(): List<AppUsageEntity>
     suspend fun refreshUsageForPast7Days(): Map<String, List<AppUsageEntity>>
     suspend fun calculateTodayRisk(): RiskAssessmentResult

@@ -16,6 +16,7 @@ import com.digitalbalance.app.domain.model.BehavioralAlertEvaluator
 import com.digitalbalance.app.domain.model.BehavioralRiskEngine
 import com.digitalbalance.app.domain.model.RecommendationEngine
 import com.digitalbalance.app.domain.model.RiskAssessmentResult
+import com.digitalbalance.app.domain.repository.CloudSyncRepository
 import com.digitalbalance.app.domain.repository.UsageRepository
 import com.digitalbalance.app.services.usage.AppCategoryProvider
 import com.digitalbalance.app.services.usage.DailyUsageAggregator
@@ -24,6 +25,8 @@ import com.digitalbalance.app.services.usage.SessionReconstructor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -41,13 +44,18 @@ class UsageRepositoryImpl @Inject constructor(
     private val reportDao: ReportDao,
     private val settingsDao: SettingsDao,
     private val aggregator: DailyUsageAggregator,
-    private val categoryProvider: AppCategoryProvider
+    private val categoryProvider: AppCategoryProvider,
+    private val cloudSyncRepository: CloudSyncRepository
 ) : UsageRepository {
 
     private val usageStatsManager =
         context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
 
     private val selfPackageName: String = context.packageName
+    private val refreshMutex = Mutex()
+    private val userFacingCache = HashMap<String, Boolean>(128)
+    @Volatile
+    private var cachedDynamicLaunchers: Set<String>? = null
 
     private val systemLaunchers = setOf(
         "com.google.android.apps.nexuslauncher",
@@ -76,21 +84,12 @@ class UsageRepositoryImpl @Inject constructor(
     }
 
     override suspend fun refreshUsageForPast7Days(): Map<String, List<AppUsageEntity>> = withContext(Dispatchers.IO) {
+        refreshMutex.withLock {
         val timeZone = java.util.TimeZone.getDefault()
         val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { this.timeZone = timeZone }
         val sdfHuman = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { this.timeZone = timeZone }
 
         val endNowMs = System.currentTimeMillis()
-
-        // 7 days ago midnight
-        val cal7DaysAgo = Calendar.getInstance(timeZone).apply {
-            add(Calendar.DAY_OF_YEAR, -7)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val start7DaysMs = cal7DaysAgo.timeInMillis
 
         // Today midnight for forensic logging
         val calTodayMidnight = Calendar.getInstance(timeZone).apply {
@@ -105,7 +104,9 @@ class UsageRepositoryImpl @Inject constructor(
         android.util.Log.d("USAGE_FORENSIC", "[USAGE_FORENSIC] END: ${sdfHuman.format(Date(endNowMs))} ($endNowMs) TimeZone: ${timeZone.id}")
 
         val pm = context.packageManager
-        val dynamicLaunchers = getInstalledLaunchers(pm)
+        val dynamicLaunchers = cachedDynamicLaunchers ?: getInstalledLaunchers(pm).also {
+            cachedDynamicLaunchers = it
+        }
         val allExcludedLaunchers = systemLaunchers + dynamicLaunchers
         val resultMap = mutableMapOf<String, List<AppUsageEntity>>()
         val appNameCache = HashMap<String, String>(64)
@@ -290,9 +291,20 @@ class UsageRepositoryImpl @Inject constructor(
             recommendationDao.insertRecommendations(reconciled)
         }
         generateDailyReport(todayStr)
+        resultMap.keys.filter { it != todayStr }.forEach { dateKey ->
+            if (reportDao.getReportForDateSync(dateKey) == null) {
+                generateDailyReport(dateKey)
+            }
+        }
 
-        return@withContext resultMap
+        resultMap
+        }
     }
+
+    override suspend fun getUsageForDateRangeSync(startDate: String, endDate: String): List<AppUsageEntity> =
+        withContext(Dispatchers.IO) {
+            appUsageDao.getUsageBetweenDatesSync(startDate, endDate)
+        }
 
     override suspend fun calculateTodayRisk(): RiskAssessmentResult = withContext(Dispatchers.IO) {
         val todayStr = getTodayDateString()
@@ -335,11 +347,10 @@ class UsageRepositoryImpl @Inject constructor(
     }
 
     override suspend fun syncPendingUsageWithBackend(): Boolean = withContext(Dispatchers.IO) {
-        val pendingList = appUsageDao.getPendingSyncUsage()
-        if (pendingList.isEmpty()) return@withContext true
-
-        appUsageDao.markSynced(pendingList.map { it.id })
-        return@withContext true
+        val settings = settingsDao.getSettingsSync()
+        if (settings?.syncEnabled == false) return@withContext false
+        return@withContext cloudSyncRepository.syncAllUserData(manualTrigger = false) is
+            com.digitalbalance.app.data.remote.SyncOperationResult.Success
     }
 
     private fun getInstalledLaunchers(pm: PackageManager): Set<String> {
@@ -359,10 +370,17 @@ class UsageRepositoryImpl @Inject constructor(
     }
 
     private fun isUserFacingApp(pm: PackageManager, packageName: String): Boolean {
-        if (packageName == selfPackageName || systemLaunchers.contains(packageName) || getInstalledLaunchers(pm).contains(packageName)) return false
-        val launchIntent = pm.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) return true
-        return categoryProvider.isSocialMedia(packageName)
+        userFacingCache[packageName]?.let { return it }
+        val dynamicLaunchers = cachedDynamicLaunchers ?: getInstalledLaunchers(pm).also {
+            cachedDynamicLaunchers = it
+        }
+        val result = when {
+            packageName == selfPackageName || systemLaunchers.contains(packageName) || dynamicLaunchers.contains(packageName) -> false
+            pm.getLaunchIntentForPackage(packageName) != null -> true
+            else -> categoryProvider.isSocialMedia(packageName)
+        }
+        userFacingCache[packageName] = result
+        return result
     }
 
     private fun getAppNameForPackage(pm: PackageManager, pkg: String): String {

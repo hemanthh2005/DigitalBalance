@@ -12,6 +12,9 @@ interface AuthRepository {
     fun getCurrentUser(): Flow<UserEntity?>
     suspend fun login(email: String, pass: String): AuthResult
     suspend fun signUp(email: String, pass: String, displayName: String): AuthResult
+    suspend fun updateDisplayName(newName: String): AuthResult
+    suspend fun refreshAuthStateFromFirebase()
     suspend fun logout()
     suspend fun getFirebaseIdToken(): String?
+    fun isDemoFirebaseConfig(): Boolean
 }

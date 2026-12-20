@@ -4,7 +4,6 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,39 +11,37 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -60,27 +57,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
+import com.digitalbalance.app.ui.components.AsyncAppIcon
 import com.digitalbalance.app.ui.components.BottomNavBar
+import com.digitalbalance.app.ui.components.DigitalBalanceTopBar
 import com.digitalbalance.app.ui.navigation.Screen
+import com.digitalbalance.app.ui.navigation.navigateSingleTop
 import com.digitalbalance.app.ui.theme.DarkNavySurface
 import com.digitalbalance.app.ui.theme.RiskHighColor
 import com.digitalbalance.app.ui.theme.RiskModerateColor
-import com.digitalbalance.app.ui.theme.StitchAccentEmerald
-import com.digitalbalance.app.ui.theme.StitchAccentTeal
+import com.digitalbalance.app.ui.theme.StitchBorderColor
+import com.digitalbalance.app.ui.theme.StitchCardSurface
+import com.digitalbalance.app.ui.theme.StitchCyanTeal
+import com.digitalbalance.app.ui.theme.StitchDarkBackground
+import com.digitalbalance.app.ui.theme.StitchInnerSurface
 import com.digitalbalance.app.ui.theme.StitchPrimaryIndigo
 import com.digitalbalance.app.ui.theme.TextMutedSecondary
 import com.digitalbalance.app.ui.theme.TextWhitePrimary
@@ -111,174 +112,90 @@ fun ChildModeScreen(
     val protectedCount = state.installedApps.count { it.isProtected }
     val unprotectedCount = allCount - protectedCount
 
-    val filteredList = state.installedApps.filter { app ->
-        val matchesQuery = app.appName.contains(state.searchQuery, ignoreCase = true) ||
+    val filteredList = remember(state.installedApps, state.searchQuery, state.selectedFilter) {
+        state.installedApps.filter { app ->
+            val matchesQuery = app.appName.contains(state.searchQuery, ignoreCase = true) ||
                 app.packageName.contains(state.searchQuery, ignoreCase = true)
-        val matchesTab = when (state.selectedFilter) {
-            "PROTECTED" -> app.isProtected
-            "UNPROTECTED" -> !app.isProtected
-            else -> true
+            val matchesTab = when (state.selectedFilter) {
+                "PROTECTED" -> app.isProtected
+                "UNPROTECTED" -> !app.isProtected
+                else -> true
+            }
+            matchesQuery && matchesTab
         }
-        matchesQuery && matchesTab
     }
 
     Scaffold(
         bottomBar = { BottomNavBar(navController = navController) },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = StitchDarkBackground
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp)
+                .imePadding(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(StitchPrimaryIndigo),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = "Logo",
-                                tint = TextWhitePrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "DigitalBalance",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = TextWhitePrimary
-                        )
-                    }
-                    Text(
-                        text = "CHILD MODE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = StitchAccentTeal
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Protect selected applications when Child Mode is active.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMutedSecondary
-                    )
+            item(key = "header") {
+                DigitalBalanceTopBar(
+                    title = "Child Mode",
+                    subtitle = "App Protection & Safety",
+                    showLogoBadge = true,
+                    unreadNotificationsCount = state.unreadNotificationsCount,
+                    onNotificationsClick = { navController.navigateSingleTop(Screen.Notifications.route) },
+                    onProfileClick = { navController.navigateSingleTop(Screen.Profile.route) },
+                    isSignedIn = state.isSignedIn
+                )
+            }
+
+            // Protection Status Card
+            item(key = "protection_status") {
+                val isFullyEnforcing = state.isChildModeEnabled && state.isAccessibilityEnabled
+                val (statusTitle, statusTag, statusAccent) = when {
+                    !state.isChildModeEnabled -> Triple("Protection Off", "PAUSED", TextMutedSecondary)
+                    !state.isAccessibilityEnabled -> Triple("Accessibility Needed", "SETUP REQUIRED", RiskHighColor)
+                    !state.isAccessibilityServiceConnected -> Triple("Activating Service...", "STARTING", RiskModerateColor)
+                    else -> Triple("Protection Active", "ACTIVE", StitchCyanTeal)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { navController.navigate(Screen.Notifications.route) }) {
-                        Box {
-                            Icon(
-                                imageVector = Icons.Default.Notifications,
-                                contentDescription = "Alerts",
-                                tint = if (state.unreadNotificationsCount > 0) StitchAccentTeal else TextWhitePrimary
-                            )
-                            if (state.unreadNotificationsCount > 0) {
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (state.isChildModeEnabled && !state.isAccessibilityEnabled) {
+                            RiskHighColor.copy(alpha = 0.6f)
+                        } else StitchBorderColor
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
-                                        .align(Alignment.TopEnd)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFEF4444))
-                                )
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(StitchPrimaryIndigo.copy(alpha = 0.3f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(imageVector = Icons.Default.Person, contentDescription = "Profile", tint = TextWhitePrimary)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Real Runtime Enforcement Status Derivation
-            val isFullyEnforcing = state.isChildModeEnabled && state.isAccessibilityEnabled
-            val (statusTitle, statusTag, statusAccent) = when {
-                !state.isChildModeEnabled -> Triple(
-                    "Protection Inactive",
-                    "CHILD MODE OFF",
-                    TextMutedSecondary
-                )
-                !state.isAccessibilityEnabled -> Triple(
-                    "Accessibility Disabled",
-                    "ACTION REQUIRED",
-                    RiskHighColor
-                )
-                !state.isAccessibilityServiceConnected -> Triple(
-                    "Service Binding...",
-                    "ACCESSIBILITY ENABLED",
-                    RiskModerateColor
-                )
-                else -> Triple(
-                    "Protection Active",
-                    "ACCESSIBILITY SERVICE ENABLED",
-                    StitchAccentTeal
-                )
-            }
-
-            // Card 1: Protection Status Card (Truthful Runtime State)
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (state.isChildModeEnabled && !state.isAccessibilityEnabled) RiskHighColor.copy(alpha = 0.6f)
-                    else MaterialTheme.colorScheme.outline
-                )
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(statusAccent.copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = "Shield",
-                                    tint = statusAccent,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(statusAccent)
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(statusAccent.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shield,
+                                        contentDescription = null,
+                                        tint = statusAccent,
+                                        modifier = Modifier.size(22.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = statusTitle,
                                         style = MaterialTheme.typography.titleMedium,
@@ -287,498 +204,357 @@ fun ChildModeScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    Text(
+                                        text = "$statusTag • $protectedCount protected apps",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusAccent
+                                    )
                                 }
-                                Text(
-                                    text = statusTag,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = statusAccent,
-                                    maxLines = 1
-                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StitchSwitch(
+                                checked = state.isChildModeEnabled,
+                                onCheckedChange = { viewModel.toggleChildMode(it) }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RuntimeReadinessPill(
+                                label = if (state.isAccessibilityEnabled) "Accessibility: On" else "Accessibility: Off",
+                                isReady = state.isAccessibilityEnabled
+                            )
+                            RuntimeReadinessPill(
+                                label = if (state.hasCameraPermission) "Camera: Allowed" else "Camera: Denied",
+                                isReady = state.hasCameraPermission
+                            )
+                            RuntimeReadinessPill(
+                                label = if (state.guardianPinSet) "PIN: Configured" else "PIN: Not Set",
+                                isReady = state.guardianPinSet
+                            )
+                            val verificationReady = state.hasCameraPermission || state.guardianPinSet
+                            RuntimeReadinessPill(
+                                label = if (verificationReady) "Verification: Ready" else "Verification: Incomplete",
+                                isReady = verificationReady
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = when {
+                                !state.isAccessibilityEnabled ->
+                                    "Turn on DigitalBalance in Android Accessibility Settings to protect selected apps."
+                                isFullyEnforcing ->
+                                    "Protected apps are actively guarded when Child Mode is on."
+                                !state.isChildModeEnabled ->
+                                    "Switch Child Mode on above to start protecting your selected apps."
+                                else ->
+                                    "Waiting for Android protection service to connect."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMutedSecondary
+                        )
+
+                        if (!state.isAccessibilityEnabled) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = StitchPrimaryIndigo),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Open Accessibility Settings", fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        StitchSwitch(
-                            checked = state.isChildModeEnabled,
-                            onCheckedChange = { viewModel.toggleChildMode(it) }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Real system readiness pills
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        RuntimeReadinessPill(
-                            label = if (state.isAccessibilityEnabled) "Accessibility: Enabled" else "Accessibility: Disabled",
-                            isReady = state.isAccessibilityEnabled
-                        )
-                        RuntimeReadinessPill(
-                            label = if (state.hasCameraPermission) "Camera: Granted" else "Camera: Denied",
-                            isReady = state.hasCameraPermission
-                        )
-                        val verificationReady = state.hasCameraPermission || state.guardianPinSet
-                        RuntimeReadinessPill(
-                            label = if (verificationReady) "Verification: Ready" else "Verification: Incomplete",
-                            isReady = verificationReady
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Service: AppProtectionAccessibilityService",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = when {
-                            !state.isAccessibilityEnabled ->
-                                "Accessibility Service is currently disabled in Android Settings. Protected applications cannot be intercepted until you enable DigitalBalance in Accessibility Settings."
-                            isFullyEnforcing ->
-                                "Accessibility Service is enabled and actively observing foreground transitions for selected protected apps." +
-                                    if (state.lastInterceptLatencyMs > 0L) " Last event check: ${state.lastInterceptLatencyMs} ms." else ""
-                            !state.isChildModeEnabled ->
-                                "Accessibility Service is enabled, but Child Mode toggle is currently switched off."
-                            else ->
-                                "Accessibility Service is enabled and waiting for Android binding. Re-toggle accessibility if binding delays."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMutedSecondary
-                    )
-
-                    if (!state.isAccessibilityEnabled) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                context.startActivity(intent)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = StitchPrimaryIndigo),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Open Accessibility Settings",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    if (!state.hasCameraPermission) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = android.net.Uri.fromParts("package", context.packageName, null)
-                                }
-                                context.startActivity(intent)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkNavySurface),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Grant Camera Permission in App Settings",
-                                fontWeight = FontWeight.SemiBold,
-                                color = StitchAccentTeal,
-                                maxLines = 1
-                            )
+                        if (!state.hasCameraPermission) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = android.net.Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    context.startActivity(intent)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Grant Camera Permission", color = StitchCyanTeal, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Verification & Guardian PIN Card (clean user-facing wording)
+            item(key = "verification_setup") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                    border = BorderStroke(1.dp, StitchBorderColor)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = "Verification & Guardian PIN",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextWhitePrimary
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
 
-            // Card 2: Protection Verification Method Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(StitchPrimaryIndigo.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = "Gating",
-                                    tint = StitchPrimaryIndigo,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "Protection Verification Method",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextWhitePrimary
-                                )
-                                Text(
-                                    text = "UNIFIED LOCK & VERIFICATION",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextMutedSecondary
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "2",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextWhitePrimary
-                                )
-                                Text(
-                                    text = "STAGES",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextMutedSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Stage 1
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .padding(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(StitchInnerSurface)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(text = "1", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = TextWhitePrimary)
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Face,
+                                    contentDescription = null,
+                                    tint = StitchCyanTeal,
+                                    modifier = Modifier.size(20.dp)
+                                )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(imageVector = Icons.Default.Face, contentDescription = "Face", tint = StitchAccentTeal, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(text = "On-Device Adult/Child Check", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextWhitePrimary)
-                                    }
-                                    Text(text = "Headless CameraX liveness & age-band check inside lock screen", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
+                                    Text(
+                                        text = "On-Device Face Verification",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextWhitePrimary
+                                    )
+                                    Text(
+                                        text = "Checks presence quickly without saving photos",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMutedSecondary
+                                    )
                                 }
                             }
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Camera status",
-                                tint = if (state.hasCameraPermission) StitchAccentTeal else RiskModerateColor,
+                                contentDescription = null,
+                                tint = if (state.hasCameraPermission) StitchCyanTeal else RiskModerateColor,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                    // Stage 2
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .padding(12.dp)
-                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(StitchInnerSurface)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(text = "2", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = TextWhitePrimary)
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Pin,
+                                    contentDescription = null,
+                                    tint = StitchPrimaryIndigo,
+                                    modifier = Modifier.size(20.dp)
+                                )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(imageVector = Icons.Default.Pin, contentDescription = "PIN", tint = StitchPrimaryIndigo, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (state.guardianPinSet) "Guardian PIN Fallback (Configured)" else "Guardian PIN Fallback (Not Set)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = TextWhitePrimary
-                                        )
-                                    }
-                                    Text(text = "Salted PBKDF2 PIN fallback used when visual check is uncertain", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
+                                    Text(
+                                        text = if (state.guardianPinSet) "Guardian PIN Backup (Active)" else "Guardian PIN Backup (Not Set)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextWhitePrimary
+                                    )
+                                    Text(
+                                        text = "Used when lighting or camera checks are uncertain",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMutedSecondary
+                                    )
                                 }
                             }
                             Icon(
                                 imageVector = Icons.Default.Lock,
-                                contentDescription = "PIN status",
+                                contentDescription = null,
                                 tint = if (state.guardianPinSet) StitchPrimaryIndigo else RiskModerateColor,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = newPinText,
+                                onValueChange = { input ->
+                                    if (input.length <= 6 && input.all { it.isDigit() }) {
+                                        newPinText = input
+                                        if (state.pinFeedback != null) viewModel.clearPinFeedback()
+                                    }
+                                },
+                                label = { Text("Guardian PIN (4–6 digits)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = StitchCyanTeal,
+                                    unfocusedBorderColor = StitchBorderColor
+                                )
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Button(
+                                onClick = {
+                                    viewModel.setGuardianPin(newPinText)
+                                    if (newPinText.length >= 4) newPinText = ""
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = StitchCyanTeal,
+                                    contentColor = StitchDarkBackground
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(54.dp)
+                            ) {
+                                Text("Save PIN", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        state.pinFeedback?.let { feedback ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = feedback,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StitchCyanTeal
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(context, RestrictionOverlayActivity::class.java).apply {
+                                    putExtra("BLOCKED_PACKAGE_NAME", "com.google.android.youtube")
+                                }
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Preview Lock Screen", color = TextWhitePrimary, fontWeight = FontWeight.SemiBold)
+                        }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+            // Search & Filter Section
+            item(key = "apps_search_filter") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Protected Applications (${filteredList.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhitePrimary
+                    )
 
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = { viewModel.updateSearchQuery(it) },
+                        placeholder = { Text("Search installed apps...", color = TextMutedSecondary) },
+                        leadingIcon = {
+                            Icon(imageVector = Icons.Default.Search, contentDescription = null, tint = TextMutedSecondary)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = StitchCyanTeal,
+                            unfocusedBorderColor = StitchBorderColor,
+                            focusedContainerColor = StitchCardSurface,
+                            unfocusedContainerColor = StitchCardSurface
+                        )
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChipItem(
+                            label = "All",
+                            count = allCount,
+                            isSelected = state.selectedFilter == "ALL",
+                            onClick = { viewModel.setFilter("ALL") }
+                        )
+                        FilterChipItem(
+                            label = "Protected",
+                            count = protectedCount,
+                            isSelected = state.selectedFilter == "PROTECTED",
+                            hasDot = true,
+                            onClick = { viewModel.setFilter("PROTECTED") }
+                        )
+                        FilterChipItem(
+                            label = "Unprotected",
+                            count = unprotectedCount,
+                            isSelected = state.selectedFilter == "UNPROTECTED",
+                            onClick = { viewModel.setFilter("UNPROTECTED") }
+                        )
+                    }
+                }
+            }
+
+            if (state.isLoadingApps) {
+                item(key = "apps_loading") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(StitchPrimaryIndigo.copy(alpha = 0.1f))
-                            .padding(12.dp)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Icon(imageVector = Icons.Default.Info, contentDescription = "Note", tint = StitchPrimaryIndigo, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
+                        CircularProgressIndicator(color = StitchCyanTeal)
+                    }
+                }
+            } else if (filteredList.isEmpty()) {
+                item(key = "apps_empty") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = StitchCardSurface)
+                    ) {
+                        Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Confidently verified adults open protected apps directly. Children remain blocked, and authorization clears immediately on exit.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "No applications match the selected filter.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = TextMutedSecondary
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // PIN Setup Bar
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = newPinText,
-                            onValueChange = { if (it.length <= 6) newPinText = it },
-                            label = { Text("Guardian PIN (4-6 digits)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = StitchPrimaryIndigo,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                focusedLabelColor = StitchPrimaryIndigo,
-                                unfocusedLabelColor = TextMutedSecondary
-                            )
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Button(
-                            onClick = {
-                                if (newPinText.length >= 4) {
-                                    viewModel.setGuardianPin(newPinText)
-                                    newPinText = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = StitchPrimaryIndigo),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(54.dp)
-                        ) {
-                            Text("Set PIN", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Card 3: Diagnostics Sandbox (Stitch Test Flow Button)
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        val intent = Intent(context, RestrictionOverlayActivity::class.java).apply {
-                            putExtra("BLOCKED_PACKAGE_NAME", "com.google.android.youtube")
-                        }
-                        context.startActivity(intent)
-                    },
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Row(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF0F172A)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(imageVector = Icons.Default.Edit, contentDescription = "Edit", tint = StitchAccentTeal, modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column {
-                            Text(text = "DIAGNOSTICS SANDBOX", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = StitchAccentTeal)
-                            Text(text = "Test Protection Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = TextWhitePrimary)
-                            Text(text = "Simulate Child Opening YouTube & verify Lock Overlay", style = MaterialTheme.typography.bodySmall, color = TextMutedSecondary)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Execute", tint = TextWhitePrimary, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Search Bar
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = { viewModel.updateSearchQuery(it) },
-                placeholder = { Text("Search installed applications...", color = TextMutedSecondary) },
-                leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = "Search", tint = TextMutedSecondary) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = StitchPrimaryIndigo,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                    focusedLabelColor = StitchPrimaryIndigo,
-                    unfocusedLabelColor = TextMutedSecondary,
-                    focusedPlaceholderColor = TextMutedSecondary,
-                    unfocusedPlaceholderColor = TextMutedSecondary,
-                    focusedLeadingIconColor = TextMutedSecondary,
-                    unfocusedLeadingIconColor = TextMutedSecondary,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Filter Chips
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChipItem(
-                    label = "All",
-                    count = allCount,
-                    isSelected = state.selectedFilter == "ALL",
-                    onClick = { viewModel.setFilter("ALL") }
-                )
-                FilterChipItem(
-                    label = "Protected",
-                    count = protectedCount,
-                    isSelected = state.selectedFilter == "PROTECTED",
-                    hasDot = true,
-                    onClick = { viewModel.setFilter("PROTECTED") }
-                )
-                FilterChipItem(
-                    label = "Unprotected",
-                    count = unprotectedCount,
-                    isSelected = state.selectedFilter == "UNPROTECTED",
-                    onClick = { viewModel.setFilter("UNPROTECTED") }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Section Header: DISCOVERED NATIVE APPS
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "INSTALLED APPS (${filteredList.size})",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = TextMutedSecondary,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1
-                )
-                Text(
-                    text = "AUTOMATIC SYNC",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = StitchAccentTeal,
-                    maxLines = 1
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Discovered Apps List
-            if (filteredList.isEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (state.searchQuery.isBlank()) "Discovering installed applications..." else "No applications match filter.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextMutedSecondary
-                        )
-                    }
                 }
             } else {
-                filteredList.forEach { app ->
+                items(
+                    items = filteredList,
+                    key = { it.packageName },
+                    contentType = { "installed_app_row" }
+                ) { app ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                        colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                        border = BorderStroke(1.dp, StitchBorderColor)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -786,19 +562,19 @@ fun ChildModeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                AppIconImage(
+                                AsyncAppIcon(
                                     packageName = app.packageName,
                                     appName = app.appName,
                                     modifier = Modifier
-                                        .size(46.dp)
+                                        .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
-                                Spacer(modifier = Modifier.width(14.dp))
+                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = app.appName,
-                                            style = MaterialTheme.typography.titleMedium,
+                                            style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = TextWhitePrimary,
                                             modifier = Modifier.weight(1f, fill = false),
@@ -810,16 +586,14 @@ fun ChildModeScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
-                                                    .background(StitchAccentTeal.copy(alpha = 0.2f))
+                                                    .background(StitchCyanTeal.copy(alpha = 0.18f))
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
-                                                    text = "ACTIVE",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = "LOCKED",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                     fontWeight = FontWeight.Bold,
-                                                    color = StitchAccentTeal,
-                                                    maxLines = 1,
-                                                    softWrap = false
+                                                    color = StitchCyanTeal
                                                 )
                                             }
                                         }
@@ -827,23 +601,13 @@ fun ChildModeScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = app.category,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = TextMutedSecondary,
                                         maxLines = 1
                                     )
-                                    Text(
-                                        text = app.packageName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = TextMutedSecondary.copy(alpha = 0.7f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
-
                             Spacer(modifier = Modifier.width(10.dp))
-
                             StitchSwitch(
                                 checked = app.isProtected,
                                 onCheckedChange = { protect ->
@@ -852,44 +616,8 @@ fun ChildModeScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun AppIconImage(packageName: String, appName: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val bitmap = remember(packageName) {
-        try {
-            val drawable = context.packageManager.getApplicationIcon(packageName)
-            drawable.toBitmap(width = 96, height = 96).asImageBitmap()
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = appName,
-            modifier = modifier
-        )
-    } else {
-        Box(
-            modifier = modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(StitchPrimaryIndigo.copy(alpha = 0.25f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = appName.take(1).uppercase(),
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = TextWhitePrimary
-            )
         }
     }
 }
@@ -900,7 +628,7 @@ fun StitchSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val trackColor = if (checked) StitchAccentTeal else MaterialTheme.colorScheme.surfaceVariant
+    val trackColor = if (checked) StitchCyanTeal else MaterialTheme.colorScheme.surfaceVariant
     val thumbOffset by animateDpAsState(targetValue = if (checked) 22.dp else 2.dp, label = "stitch_switch")
 
     Box(
@@ -925,7 +653,7 @@ fun StitchSwitch(
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = "Active",
-                    tint = StitchAccentTeal,
+                    tint = StitchCyanTeal,
                     modifier = Modifier.size(16.dp)
                 )
             } else {
@@ -948,7 +676,7 @@ fun FilterChipItem(
     hasDot: Boolean = false,
     onClick: () -> Unit
 ) {
-    val bg = if (isSelected) StitchAccentTeal else DarkNavySurface
+    val bg = if (isSelected) StitchCyanTeal else DarkNavySurface
     val textColor = if (isSelected) Color(0xFF0F172A) else TextWhitePrimary
 
     Box(
@@ -964,7 +692,7 @@ fun FilterChipItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) Color(0xFF0F172A) else StitchAccentTeal)
+                        .background(if (isSelected) Color(0xFF0F172A) else StitchCyanTeal)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
             }
@@ -973,8 +701,7 @@ fun FilterChipItem(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 color = textColor,
-                maxLines = 1,
-                softWrap = false
+                maxLines = 1
             )
             Spacer(modifier = Modifier.width(6.dp))
             Box(
@@ -1003,8 +730,8 @@ private fun RuntimeReadinessPill(
     label: String,
     isReady: Boolean
 ) {
-    val bg = if (isReady) StitchAccentTeal.copy(alpha = 0.14f) else RiskModerateColor.copy(alpha = 0.16f)
-    val fg = if (isReady) StitchAccentTeal else RiskModerateColor
+    val bg = if (isReady) StitchCyanTeal.copy(alpha = 0.14f) else RiskModerateColor.copy(alpha = 0.16f)
+    val fg = if (isReady) StitchCyanTeal else RiskModerateColor
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -1016,8 +743,7 @@ private fun RuntimeReadinessPill(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = fg,
-            maxLines = 1,
-            softWrap = false
+            maxLines = 1
         )
     }
 }

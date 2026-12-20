@@ -1,10 +1,13 @@
 package com.digitalbalance.app.ui.screens.insights
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,22 +16,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -36,25 +37,37 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.digitalbalance.app.data.local.entity.AppUsageEntity
-import com.digitalbalance.app.data.local.entity.RecommendationEntity
-import com.digitalbalance.app.domain.model.RiskAssessmentResult
+import com.digitalbalance.app.ui.components.AsyncAppIcon
 import com.digitalbalance.app.ui.components.BottomNavBar
+import com.digitalbalance.app.ui.components.DigitalBalanceTopBar
 import com.digitalbalance.app.ui.components.RiskBadge
+import com.digitalbalance.app.ui.components.formatDurationHuman
+import com.digitalbalance.app.ui.navigation.Screen
+import com.digitalbalance.app.ui.navigation.navigateSingleTop
 import com.digitalbalance.app.ui.theme.RiskHighColor
+import com.digitalbalance.app.ui.theme.RiskLowColor
 import com.digitalbalance.app.ui.theme.RiskModerateColor
 import com.digitalbalance.app.ui.theme.StitchAccentEmerald
-import com.digitalbalance.app.ui.theme.StitchAccentTeal
+import com.digitalbalance.app.ui.theme.StitchBorderColor
+import com.digitalbalance.app.ui.theme.StitchCardSurface
+import com.digitalbalance.app.ui.theme.StitchCyanTeal
+import com.digitalbalance.app.ui.theme.StitchDarkBackground
+import com.digitalbalance.app.ui.theme.StitchInnerSurface
 import com.digitalbalance.app.ui.theme.StitchPrimaryIndigo
 import com.digitalbalance.app.ui.theme.TextMutedSecondary
 import com.digitalbalance.app.ui.theme.TextWhitePrimary
@@ -65,288 +78,402 @@ fun InsightsScreen(
     viewModel: InsightsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    var showScoreDetails by remember { mutableStateOf(false) }
 
     Scaffold(
         bottomBar = { BottomNavBar(navController = navController) },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = StitchDarkBackground
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp)
+                .padding(paddingValues),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Behavioral Analytics & Risk Insights",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = TextWhitePrimary
-                    )
-                    Text(
-                        text = "Explainable rule-based indicators & healthy recommendations",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextMutedSecondary
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.refreshInsights() },
-                    enabled = !state.isRefreshing
-                ) {
-                    if (state.isRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = StitchAccentTeal,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh Insights",
-                            tint = StitchAccentTeal
-                        )
-                    }
-                }
-            }
-
-            state.errorMessage?.let { errorMsg ->
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = errorMsg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RiskHighColor
+            item(key = "header") {
+                DigitalBalanceTopBar(
+                    title = "Insights",
+                    subtitle = "Patterns & Recommendations",
+                    unreadNotificationsCount = state.unreadNotificationsCount,
+                    isRefreshing = state.isRefreshing,
+                    onRefreshClick = { viewModel.refreshInsights() },
+                    onNotificationsClick = { navController.navigateSingleTop(Screen.Notifications.route) },
+                    onProfileClick = { navController.navigateSingleTop(Screen.Profile.route) },
+                    isSignedIn = state.isSignedIn
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            state.errorMessage?.let { errorMsg ->
+                item(key = "error") {
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RiskHighColor
+                    )
+                }
+            }
 
             if (state.isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = StitchPrimaryIndigo)
+                item(key = "loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = StitchCyanTeal)
+                    }
                 }
             } else {
                 val risk = state.riskResult
-
                 if (risk != null) {
-                    // Overall Risk Assessment Card
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Row(
-                                 modifier = Modifier.fillMaxWidth(),
-                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                 verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Overall Behavioral Risk",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextWhitePrimary,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                    item(key = "wellbeing_factors") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                            border = BorderStroke(1.dp, StitchBorderColor)
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Overall Wellbeing",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextWhitePrimary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    RiskBadge(riskLevel = risk.riskLevel, score = risk.score)
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+
+                                BehavioralFactorRow(
+                                    title = "High daily screen time",
+                                    healthyTitle = "Balanced daily screen time",
+                                    valueText = formatDurationHuman(risk.totalScreenTimeMs),
+                                    ratio = risk.screenTimePenalty.toFloat() / 40f,
+                                    isElevated = risk.screenTimePenalty > 0
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                RiskBadge(riskLevel = risk.riskLevel, score = risk.score)
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
+                                BehavioralFactorRow(
+                                    title = "Heavy social & video usage",
+                                    healthyTitle = "Balanced app mix",
+                                    valueText = "${risk.highRiskPercentage.toInt()}% of time",
+                                    ratio = risk.categorySharePenalty.toFloat() / 30f,
+                                    isElevated = risk.categorySharePenalty > 0
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
+                                BehavioralFactorRow(
+                                    title = "Frequent app pickups",
+                                    healthyTitle = "Steady session pacing",
+                                    valueText = "${risk.totalSessions} opens today",
+                                    ratio = risk.frequencyPenalty.toFloat() / 30f,
+                                    isElevated = risk.frequencyPenalty > 0
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+                                HorizontalDivider(color = StitchBorderColor)
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showScoreDetails = !showScoreDetails }
+                                        .padding(top = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Score breakdown details",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = StitchCyanTeal
+                                    )
+                                    Icon(
+                                        imageVector = if (showScoreDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = "Toggle details",
+                                        tint = StitchCyanTeal,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = showScoreDetails) {
+                                    Column(modifier = Modifier.padding(top = 10.dp)) {
+                                        Text(
+                                            text = "• Screen time factor: -${risk.screenTimePenalty} / -40 pts",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMutedSecondary
+                                        )
+                                        Text(
+                                            text = "• Social/video/gaming share factor: -${risk.categorySharePenalty} / -30 pts",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMutedSecondary
+                                        )
+                                        Text(
+                                            text = "• App open frequency factor: -${risk.frequencyPenalty} / -30 pts",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMutedSecondary
+                                        )
+                                    }
+                                }
                             }
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            // Indicator 1: Screen Time Penalty (Max 40)
-                            IndicatorRow(
-                                label = "Indicator 1: Total Screen Time Penalty",
-                                currentPenalty = risk.screenTimePenalty,
-                                maxPenalty = 40,
-                                detail = "${(risk.totalScreenTimeMs / (1000 * 60 * 60))}h ${((risk.totalScreenTimeMs / (1000 * 60)) % 60)}m total screen time"
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Indicator 2: High-Risk Category Share Penalty (Max 30)
-                            IndicatorRow(
-                                label = "Indicator 2: High-Risk Category Share Penalty",
-                                currentPenalty = risk.categorySharePenalty,
-                                maxPenalty = 30,
-                                detail = "${risk.highRiskPercentage.toInt()}% Social/Gaming/Video Share"
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Indicator 3: Session Frequency Penalty (Max 30)
-                            IndicatorRow(
-                                label = "Indicator 3: Session Launch Frequency Penalty",
-                                currentPenalty = risk.frequencyPenalty,
-                                maxPenalty = 30,
-                                detail = "${risk.totalSessions} Foreground App Opens"
-                            )
                         }
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                if (state.weeklyTrend.isNotEmpty()) {
+                    item(key = "weekly_trend") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                            border = BorderStroke(1.dp, StitchBorderColor)
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.BarChart,
+                                        contentDescription = null,
+                                        tint = StitchCyanTeal,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "7-Day Usage Trend",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextWhitePrimary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                                val maxMs = (state.weeklyTrend.maxOfOrNull { it.totalScreenTimeMs } ?: 1L).coerceAtLeast(1L)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    state.weeklyTrend.forEach { day ->
+                                        val frac = day.totalScreenTimeMs.toFloat() / maxMs.toFloat()
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height((frac * 56f).coerceAtLeast(6f).dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(if (day.isToday) StitchCyanTeal else StitchPrimaryIndigo.copy(alpha = 0.6f))
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    state.weeklyTrend.forEach { day ->
+                                        Text(
+                                            text = day.dayLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (day.isToday) StitchCyanTeal else TextMutedSecondary,
+                                            fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.Normal,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                    // VISUAL CHART 1: App Category Distribution Chart
-                    CategoryDistributionChartCard(usageList = state.usageList)
+                item(key = "category_distribution") {
+                    CategoryDistributionCard(usageList = state.usageList)
+                }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // VISUAL CHART 2: Top Applications Horizontal Bar Chart
-                    TopAppsBarChartCard(usageList = state.usageList)
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Explainable AI Reasons Card
+                item(key = "recommendations") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                        border = BorderStroke(1.dp, StitchBorderColor)
                     ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
+                        Column(modifier = Modifier.padding(18.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = "Explainability",
-                                    tint = StitchPrimaryIndigo,
-                                    modifier = Modifier.size(24.dp)
+                                    imageVector = Icons.Default.Lightbulb,
+                                    contentDescription = null,
+                                    tint = StitchCyanTeal,
+                                    modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Risk Assessment Explanation",
+                                    text = "Prioritized Recommendations",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = TextWhitePrimary
                                 )
                             }
-
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            risk.reasons.forEach { reason ->
-                                Row(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        text = "• ",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = StitchPrimaryIndigo
-                                    )
-                                    Text(
-                                        text = reason,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextWhitePrimary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-
-                // Healthy Usage Recommendations Card (Rule-based from actual telemetry)
-                HealthyRecommendationsCard(recommendations = state.recommendations)
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Tracked Applications List Breakdown
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text(
-                            text = "Tracked Applications Breakdown",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = TextWhitePrimary
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        if (state.usageList.isEmpty()) {
-                            Text(
-                                text = "No application usage tracked yet for today.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextMutedSecondary
-                            )
-                        } else {
-                            state.usageList.forEachIndexed { index, usage ->
-                                val appMins = usage.foregroundTimeMs / (1000 * 60)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
+                            if (state.recommendations.isEmpty()) {
+                                Text(
+                                    text = "Recommendations will appear once daily usage data is recorded.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMutedSecondary
+                                )
+                            } else {
+                                state.recommendations.take(5).forEachIndexed { idx, rec ->
+                                    val priorityColor = when (rec.priority) {
+                                        "HIGH" -> RiskHighColor
+                                        "MEDIUM" -> RiskModerateColor
+                                        else -> StitchAccentEmerald
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(StitchInnerSurface)
+                                            .clickable { viewModel.onRecommendationExpanded(rec.category) }
+                                            .padding(12.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(StitchPrimaryIndigo.copy(alpha = 0.2f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = rec.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = TextWhitePrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(priorityColor.copy(alpha = 0.16f))
+                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = rec.priority,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = priorityColor
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = usage.appName.take(1).uppercase(),
-                                                fontWeight = FontWeight.Bold,
-                                                color = StitchPrimaryIndigo
+                                                text = rec.explanation,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextWhitePrimary.copy(alpha = 0.9f)
                                             )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             Text(
-                                                text = usage.appName,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                color = TextWhitePrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${usage.category} • ${usage.sessionCount} launches",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = TextMutedSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                text = rec.suggestedAction,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StitchCyanTeal
                                             )
                                         }
                                     }
+                                    if (idx < minOf(state.recommendations.size, 5) - 1) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "${appMins}m",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = StitchAccentEmerald,
-                                        maxLines = 1,
-                                        softWrap = false
+                item(key = "app_breakdown_header") {
+                    Text(
+                        text = "Today's App Breakdown (${state.usageList.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhitePrimary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                if (state.usageList.isEmpty()) {
+                    item(key = "app_breakdown_empty") {
+                        Text(
+                            text = "No application usage tracked for today yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMutedSecondary
+                        )
+                    }
+                } else {
+                    items(
+                        items = state.usageList,
+                        key = { it.packageName },
+                        contentType = { "tracked_app_row" }
+                    ) { usage ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+                            border = BorderStroke(1.dp, StitchBorderColor)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    AsyncAppIcon(
+                                        packageName = usage.packageName,
+                                        appName = usage.appName,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                     )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = usage.appName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextWhitePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${usage.category.lowercase().replaceFirstChar { it.uppercase() }} • ${usage.sessionCount} opens",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMutedSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-
-                                if (index < state.usageList.size - 1) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = formatDurationHuman(usage.foregroundTimeMs),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StitchCyanTeal,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -357,181 +484,18 @@ fun InsightsScreen(
 }
 
 @Composable
-fun CategoryDistributionChartCard(usageList: List<AppUsageEntity>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Category,
-                    contentDescription = "Category Share",
-                    tint = StitchPrimaryIndigo,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Category Distribution",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = TextWhitePrimary
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val totalMs = usageList.sumOf { it.foregroundTimeMs }
-            if (totalMs <= 0L) {
-                Text(
-                    text = "No category usage available for today.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMutedSecondary
-                )
-            } else {
-                val categoryGroups = usageList.groupBy { it.category }
-                val categoryShares = categoryGroups.mapValues { (_, apps) ->
-                    val catMs = apps.sumOf { it.foregroundTimeMs }
-                    (catMs.toFloat() / totalMs.toFloat())
-                }.toList().sortedByDescending { it.second }
-
-                categoryShares.forEach { (catName, shareFraction) ->
-                    val percentage = (shareFraction * 100f).toInt()
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = catName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextWhitePrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "$percentage%",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = StitchAccentEmerald,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { shareFraction.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = when (catName) {
-                                "SOCIAL" -> RiskHighColor
-                                "VIDEO" -> StitchAccentTeal
-                                "GAMING" -> StitchPrimaryIndigo
-                                else -> StitchAccentEmerald
-                            },
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TopAppsBarChartCard(usageList: List<AppUsageEntity>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.BarChart,
-                    contentDescription = "Top Apps Chart",
-                    tint = StitchPrimaryIndigo,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Top Used Applications Chart",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = TextWhitePrimary
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val maxTimeMs = usageList.maxOfOrNull { it.foregroundTimeMs } ?: 0L
-            if (maxTimeMs <= 0L) {
-                Text(
-                    text = "No app usage chart data available yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMutedSecondary
-                )
-            } else {
-                usageList.take(5).forEach { app ->
-                    val fraction = (app.foregroundTimeMs.toFloat() / maxTimeMs.toFloat()).coerceIn(0.05f, 1f)
-                    val mins = app.foregroundTimeMs / (1000 * 60)
-
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = app.appName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = TextWhitePrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${mins}m",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = StitchAccentEmerald,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(5.dp)),
-                            color = StitchPrimaryIndigo,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun IndicatorRow(
-    label: String,
-    currentPenalty: Int,
-    maxPenalty: Int,
-    detail: String
+private fun BehavioralFactorRow(
+    title: String,
+    healthyTitle: String,
+    valueText: String,
+    ratio: Float,
+    isElevated: Boolean
 ) {
+    val barColor = when {
+        ratio >= 0.6f -> RiskHighColor
+        ratio >= 0.25f -> RiskModerateColor
+        else -> RiskLowColor
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -539,153 +503,117 @@ fun IndicatorRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = label,
+                text = if (isElevated) title else healthyTitle,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = TextWhitePrimary,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = "-$currentPenalty / -$maxPenalty pts",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (currentPenalty > 10) RiskHighColor else TextWhitePrimary,
+                modifier = Modifier.weight(1f),
                 maxLines = 1,
-                softWrap = false
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = barColor,
+                maxLines = 1
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
         LinearProgressIndicator(
-            progress = { (currentPenalty.toFloat() / maxPenalty.toFloat()).coerceIn(0f, 1f) },
+            progress = { ratio.coerceIn(0.06f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp)),
-            color = if (currentPenalty > 10) RiskHighColor else StitchPrimaryIndigo,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelMedium,
-            color = TextMutedSecondary
+            color = barColor,
+            trackColor = StitchInnerSurface,
+            strokeCap = StrokeCap.Round
         )
     }
 }
 
 @Composable
-fun HealthyRecommendationsCard(recommendations: List<RecommendationEntity>) {
+private fun CategoryDistributionCard(usageList: List<AppUsageEntity>) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        colors = CardDefaults.cardColors(containerColor = StitchCardSurface),
+        border = BorderStroke(1.dp, StitchBorderColor)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Default.Lightbulb,
-                    contentDescription = "Recommendations",
-                    tint = StitchAccentTeal,
-                    modifier = Modifier.size(24.dp)
+                    imageVector = Icons.Default.Category,
+                    contentDescription = null,
+                    tint = StitchCyanTeal,
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "Healthy Usage Recommendations",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = TextWhitePrimary
-                    )
-                    Text(
-                        text = "Rule-based guidance generated from observed usage patterns",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMutedSecondary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (recommendations.isEmpty()) {
                 Text(
-                    text = "No recommendations available yet. Usage statistics are evaluated automatically once daily activity is recorded.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Usage by Category",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextWhitePrimary
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val totalMs = usageList.sumOf { it.foregroundTimeMs }
+            if (totalMs <= 0L) {
+                Text(
+                    text = "No category usage available for today.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = TextMutedSecondary
                 )
             } else {
-                recommendations.take(6).forEachIndexed { index, rec ->
-                    val priorityColor = when (rec.priority) {
-                        "HIGH" -> RiskHighColor
-                        "MEDIUM" -> RiskModerateColor
+                val shares = usageList
+                    .groupBy { it.category }
+                    .mapValues { (_, apps) -> apps.sumOf { it.foregroundTimeMs }.toFloat() / totalMs.toFloat() }
+                    .toList()
+                    .sortedByDescending { it.second }
+
+                shares.forEach { (catName, fraction) ->
+                    val pct = (fraction * 100f).toInt()
+                    val catColor = when (catName) {
+                        "SOCIAL" -> RiskHighColor
+                        "VIDEO" -> StitchCyanTeal
+                        "GAMING" -> StitchPrimaryIndigo
                         else -> StitchAccentEmerald
                     }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .padding(12.dp)
-                    ) {
+                    Column(modifier = Modifier.padding(vertical = 5.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = rec.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = TextWhitePrimary,
-                                modifier = Modifier.weight(1f)
+                                text = catName.lowercase().replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextWhitePrimary
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(priorityColor.copy(alpha = 0.18f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = rec.priority,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = priorityColor
-                                )
-                            }
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = catColor
+                            )
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = rec.explanation,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextWhitePrimary
-                        )
-
                         Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = rec.reason,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StitchAccentTeal
+                        LinearProgressIndicator(
+                            progress = { fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = catColor,
+                            trackColor = StitchInnerSurface,
+                            strokeCap = StrokeCap.Round
                         )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = "Suggested Action: ${rec.suggestedAction}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMutedSecondary
-                        )
-                    }
-                    if (index < minOf(recommendations.size, 6) - 1) {
-                        Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
             }
         }
     }
 }
-

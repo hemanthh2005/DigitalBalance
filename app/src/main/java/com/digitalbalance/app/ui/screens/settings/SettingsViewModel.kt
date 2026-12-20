@@ -3,15 +3,17 @@ package com.digitalbalance.app.ui.screens.settings
 import android.app.AppOpsManager
 import android.content.Context
 import android.os.Process
-import android.provider.Settings
-import android.text.TextUtils
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.digitalbalance.app.data.local.dao.NotificationDao
 import com.digitalbalance.app.data.local.dao.SettingsDao
 import com.digitalbalance.app.data.local.entity.SettingsEntity
 import com.digitalbalance.app.data.local.entity.UserEntity
+import com.digitalbalance.app.data.remote.CloudSyncSummary
+import com.digitalbalance.app.data.remote.SyncOperationResult
 import com.digitalbalance.app.domain.model.EvaluationWindow
 import com.digitalbalance.app.domain.repository.AuthRepository
+import com.digitalbalance.app.domain.repository.CloudSyncRepository
 import com.digitalbalance.app.services.accessibility.AppProtectionAccessibilityService
 import com.digitalbalance.app.services.notifications.AlertSchedulePreferences
 import com.digitalbalance.app.services.notifications.AlertScheduler
@@ -33,15 +35,21 @@ data class SettingsUiState(
     val hasCameraPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
     val notificationsEnabled: Boolean = true,
+    val syncEnabled: Boolean = true,
     val dailyGoalMinutes: Int = 180,
-    val scheduleConfig: EvaluationScheduleConfig = EvaluationScheduleConfig()
+    val scheduleConfig: EvaluationScheduleConfig = EvaluationScheduleConfig(),
+    val syncSummary: CloudSyncSummary = CloudSyncSummary(),
+    val unreadNotificationsCount: Int = 0,
+    val syncActionMessage: String? = null
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val authRepository: AuthRepository,
+    private val cloudSyncRepository: CloudSyncRepository,
     private val settingsDao: SettingsDao,
+    private val notificationDao: NotificationDao,
     private val schedulePreferences: AlertSchedulePreferences,
     private val notificationHelper: NotificationHelper
 ) : ViewModel() {
@@ -50,11 +58,11 @@ class SettingsViewModel @Inject constructor(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     init {
-        loadSettings()
+        refreshPermissionsAndSchedule()
+        observeSettingsStreamsOnce()
     }
 
-    fun loadSettings() {
-        refreshPermissionsAndSchedule()
+    private fun observeSettingsStreamsOnce() {
         viewModelScope.launch {
             authRepository.getCurrentUser().collect { user ->
                 _uiState.value = _uiState.value.copy(
@@ -64,14 +72,26 @@ class SettingsViewModel @Inject constructor(
                     hasCameraPermission = checkCameraPermission(),
                     hasNotificationPermission = notificationHelper.hasNotificationPermission()
                 )
+                cloudSyncRepository.refreshStatus()
             }
         }
         viewModelScope.launch {
             settingsDao.getSettings().collect { settings ->
                 _uiState.value = _uiState.value.copy(
                     notificationsEnabled = settings?.notificationEnabled ?: true,
+                    syncEnabled = settings?.syncEnabled ?: true,
                     dailyGoalMinutes = settings?.dailyGoalMinutes ?: 180
                 )
+            }
+        }
+        viewModelScope.launch {
+            cloudSyncRepository.syncSummary.collect { summary ->
+                _uiState.value = _uiState.value.copy(syncSummary = summary)
+            }
+        }
+        viewModelScope.launch {
+            notificationDao.getUnreadCount().collect { count ->
+                _uiState.value = _uiState.value.copy(unreadNotificationsCount = count)
             }
         }
     }
@@ -84,12 +104,35 @@ class SettingsViewModel @Inject constructor(
             hasNotificationPermission = notificationHelper.hasNotificationPermission(),
             scheduleConfig = schedulePreferences.getConfig()
         )
+        viewModelScope.launch {
+            cloudSyncRepository.refreshStatus()
+        }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val current = settingsDao.getSettingsSync() ?: SettingsEntity()
             settingsDao.updateSettings(current.copy(notificationEnabled = enabled))
+        }
+    }
+
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cloudSyncRepository.setAutoSyncEnabled(enabled)
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(syncActionMessage = null)
+            when (val res = cloudSyncRepository.syncAllUserData(manualTrigger = true)) {
+                is SyncOperationResult.Success -> {
+                    _uiState.value = _uiState.value.copy(syncActionMessage = "Cloud sync complete.")
+                }
+                is SyncOperationResult.Failed -> {
+                    _uiState.value = _uiState.value.copy(syncActionMessage = res.message)
+                }
+            }
         }
     }
 
@@ -109,7 +152,7 @@ class SettingsViewModel @Inject constructor(
     fun logout() {
         viewModelScope.launch {
             authRepository.logout()
-            loadSettings()
+            cloudSyncRepository.refreshStatus()
         }
     }
 
@@ -129,6 +172,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun checkCameraPermission(): Boolean {
-        return context.checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return context.checkSelfPermission(android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 }

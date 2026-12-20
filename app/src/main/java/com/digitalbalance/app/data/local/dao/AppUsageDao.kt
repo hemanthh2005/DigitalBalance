@@ -19,6 +19,9 @@ interface AppUsageDao {
     @Query("SELECT * FROM app_usage WHERE date BETWEEN :startDate AND :endDate ORDER BY date ASC")
     fun getUsageBetweenDates(startDate: String, endDate: String): Flow<List<AppUsageEntity>>
 
+    @Query("SELECT * FROM app_usage WHERE date BETWEEN :startDate AND :endDate ORDER BY date ASC")
+    suspend fun getUsageBetweenDatesSync(startDate: String, endDate: String): List<AppUsageEntity>
+
     @Query("SELECT * FROM app_usage WHERE isSyncPending = 1")
     suspend fun getPendingSyncUsage(): List<AppUsageEntity>
 

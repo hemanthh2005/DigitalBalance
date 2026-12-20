@@ -13,14 +13,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.rememberNavController
+import com.digitalbalance.app.services.analytics.AppAnalyticsTracker
 import com.digitalbalance.app.services.notifications.NotificationHelper
 import com.digitalbalance.app.ui.navigation.DigitalBalanceNavGraph
 import com.digitalbalance.app.ui.navigation.Screen
 import com.digitalbalance.app.ui.theme.DigitalBalanceTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var analyticsTracker: AppAnalyticsTracker
 
     private val requestNotificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -52,7 +57,8 @@ class MainActivity : ComponentActivity() {
                     val navController = rememberNavController()
                     DigitalBalanceNavGraph(
                         navController = navController,
-                        startDestination = startDest
+                        startDestination = startDest,
+                        analyticsTracker = analyticsTracker
                     )
                 }
             }
