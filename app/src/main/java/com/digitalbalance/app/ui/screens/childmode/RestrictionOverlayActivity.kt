@@ -372,6 +372,16 @@ class RestrictionOverlayActivity : ComponentActivity() {
             AccessControlState.VERIFICATION_FAILED -> {
                 hasHandledTerminalOutcome = true
                 stopCameraAnalysis()
+                if (progress.verificationResult?.finalDecision == com.digitalbalance.app.camera.FinalAccessDecision.DENY_SPOOF) {
+                    val appLabel = blockedAppLabelState.value
+                    lifecycleScope.launch {
+                        alertCoordinator.recordChildSafetyEvent(
+                            title = "Spoof Attempt Blocked",
+                            message = "Presentation attack blocked while attempting to open $appLabel.",
+                            postSystemNotification = true
+                        )
+                    }
+                }
             }
 
             else -> Unit

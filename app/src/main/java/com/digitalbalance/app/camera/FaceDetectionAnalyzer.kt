@@ -16,6 +16,12 @@ interface FaceVerificationCallback {
     fun onError(error: Exception)
 }
 
+/**
+ * Legacy ML Kit face-presence analyzer retained only for backwards reference.
+ * Performs face detection and eye-open probability checks ONLY — does NOT perform
+ * age estimation or presentation attack detection. Runtime Child Safety uses [UnifiedVerificationAnalyzer].
+ */
+@Deprecated("Use UnifiedVerificationAnalyzer for multi-stage PAD + age-band verification.")
 class FaceDetectionAnalyzer(
     private val callback: FaceVerificationCallback
 ) : ImageAnalysis.Analyzer {

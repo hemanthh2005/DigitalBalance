@@ -15,7 +15,7 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import com.google.mlkit.vision.face.FaceLandmark
+import kotlin.math.abs
 
 data class VerificationProgress(
     val accessState: AccessControlState,
@@ -23,7 +23,8 @@ data class VerificationProgress(
     val statusMessage: String,
     val challengeInstruction: String = "",
     val progressFraction: Float = 0f,
-    val allowFallback: Boolean = false
+    val allowFallback: Boolean = false,
+    val verificationResult: VerificationResult? = null
 )
 
 interface UnifiedVerificationListener {
@@ -31,14 +32,13 @@ interface UnifiedVerificationListener {
 }
 
 /**
- * Headless 3-stage verification pipeline:
- * 1. Fast ML Kit Face Detection (Tracking + Landmarks + Eye Classification)
- * 2. Passive + Temporal Liveness Assessment (LivenessAssessor)
- * 3. Conservative Multi-Frame Adult/Child Age-Band Estimation (TfliteAgeEstimator + AgeBandClassifier)
+ * Headless 3-stage verification analyzer separating:
+ * A. Face detection & framing/pose quality gate (ML Kit Face Detection)
+ * B. Multi-scale neural Presentation Attack Detection (MiniFASNet 2.7x + 4.0x via [TflitePadDetector])
+ * C. Conservative FP32 age-band estimation (`model_age_nonq.tflite` via [TfliteAgeEstimator])
  *
- * Collects live age-band samples concurrently with temporal liveness frames after single-face validation
- * so genuine adults unlock quickly without multi-step blinking/head-turn prompts, while never unlocking
- * unless BOTH liveness AND conservative adult age classification pass.
+ * PAD and age-band collection execute concurrently on each quality single-face frame, and all
+ * outputs are arbitrated exclusively by [VerificationDecisionEngine].
  */
 class UnifiedVerificationAnalyzer(
     context: Context,
@@ -47,55 +47,67 @@ class UnifiedVerificationAnalyzer(
 
     companion object {
         private const val TAG = "VERIFICATION_PERF"
-        private const val FRAME_INTERVAL_MS = 110L
+        private const val FRAME_INTERVAL_MS = 100L
+        private const val SESSION_TIMEOUT_MS = 5_000L
+        private const val MIN_FACE_WIDTH_RATIO = 0.20f
+        private const val MAX_HEAD_YAW_DEG = 24f
+        private const val MAX_HEAD_ROLL_DEG = 20f
+        private const val MIN_EYE_OPEN_PROB = 0.25f
     }
 
     private val detectorOptions = FaceDetectorOptions.Builder()
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
         .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
         .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-        .setMinFaceSize(0.22f)
+        .setMinFaceSize(0.20f)
         .enableTracking()
         .build()
 
     private val faceDetector: FaceDetector = FaceDetection.getClient(detectorOptions)
-    private val livenessAssessor = LivenessAssessor()
+    private val padDetector = TflitePadDetector(context)
+    private val padAggregator = PadAggregator()
     private val ageEstimator = TfliteAgeEstimator(context)
     private val ageClassifier = AgeBandClassifier()
 
     @Volatile
     private var isTerminalState = false
 
-    @Volatile
-    private var livenessPassed = false
-
     private var lastProcessedMs = 0L
     private var verificationStartedElapsedMs = 0L
     private var firstFaceDetectedElapsedMs = 0L
-    private var livenessPassedElapsedMs = 0L
     private var totalFaceDetectMs = 0L
     private var faceDetectCount = 0
+    private var totalPadInferMs = 0L
+    private var padInferCount = 0
     private var totalAgeInferMs = 0L
     private var ageInferCount = 0
 
+    private var lastPadEval: PadEvaluation? = null
+    private var lastAgeAssessment: AgeBandAssessment? = null
+    private var lastKnownFacePresent: Boolean = false
+
     fun reset() {
         isTerminalState = false
-        livenessPassed = false
         lastProcessedMs = 0L
         verificationStartedElapsedMs = SystemClock.elapsedRealtime()
         firstFaceDetectedElapsedMs = 0L
-        livenessPassedElapsedMs = 0L
         totalFaceDetectMs = 0L
         faceDetectCount = 0
+        totalPadInferMs = 0L
+        padInferCount = 0
         totalAgeInferMs = 0L
         ageInferCount = 0
-        livenessAssessor.reset()
+        lastPadEval = null
+        lastAgeAssessment = null
+        lastKnownFacePresent = false
+        padAggregator.reset()
         ageClassifier.reset()
         listener.onVerificationProgress(
             VerificationProgress(
                 accessState = AccessControlState.LIVE_PERSON_CHECK,
                 title = "Application Access Restricted",
-                statusMessage = "Checking adult presence...",
+                statusMessage = "Checking authorized adult presence...",
+                challengeInstruction = "Hold device steady in front of face.",
                 progressFraction = 0.08f
             )
         )
@@ -114,17 +126,37 @@ class UnifiedVerificationAnalyzer(
             return
         }
 
-        if (!ageEstimator.isReady) {
-            isTerminalState = true
-            imageProxy.close()
-            listener.onVerificationProgress(
-                VerificationProgress(
-                    accessState = AccessControlState.VERIFICATION_FAILED,
-                    title = "Unable to verify adult access",
-                    statusMessage = "On-device age classification model is unavailable. Please contact your parent or guardian.",
-                    allowFallback = true
+        if (!ageEstimator.isReady || !padDetector.isReady) {
+            emitTerminalDecision(
+                VerificationDecisionInput(
+                    facePresent = false,
+                    livenessResult = PadLivenessResult.ERROR,
+                    verificationDurationMs = elapsedDuration(now),
+                    cameraOrModelError = "On-device verification models unavailable. Use Guardian PIN fallback."
                 )
             )
+            imageProxy.close()
+            return
+        }
+
+        if (verificationStartedElapsedMs > 0L && (now - verificationStartedElapsedMs) >= SESSION_TIMEOUT_MS) {
+            val ageBand = lastAgeAssessment?.ageBand ?: AgeBandCategory.UNCERTAIN
+            val ageConf = lastAgeAssessment?.confidence ?: 0f
+            val liveRes = lastPadEval?.status ?: PadLivenessResult.UNCERTAIN
+            val liveConf = lastPadEval?.confidence ?: 0f
+            emitTerminalDecision(
+                VerificationDecisionInput(
+                    facePresent = lastKnownFacePresent,
+                    faceQualitySuitable = lastKnownFacePresent,
+                    ageBand = ageBand,
+                    ageConfidence = ageConf,
+                    predictedMedianAgeYears = lastAgeAssessment?.medianEstimatedAge,
+                    livenessResult = liveRes,
+                    livenessConfidence = liveConf,
+                    verificationDurationMs = elapsedDuration(now)
+                )
+            )
+            imageProxy.close()
             return
         }
 
@@ -136,9 +168,8 @@ class UnifiedVerificationAnalyzer(
 
         val rotation = imageProxy.imageInfo.rotationDegrees
         val rotatedWidth = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
-        val rotatedHeight = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
-        // Convert YUV -> upright RGB Bitmap strictly in volatile RAM for concurrent age sampling
+        // Convert YUV -> upright RGB Bitmap strictly in volatile RAM for single-frame PAD + Age inference
         val uprightBitmap: Bitmap? = try {
             val raw = imageProxy.toBitmap()
             val rotated = ageEstimator.rotateBitmapIfNeeded(raw, rotation)
@@ -158,18 +189,17 @@ class UnifiedVerificationAnalyzer(
                 totalFaceDetectMs += detectMs
                 faceDetectCount++
                 if (!isTerminalState) {
-                    processDetectedFaces(faces, rotatedWidth, rotatedHeight, now, uprightBitmap)
+                    processDetectedFaces(faces, rotatedWidth, now, uprightBitmap)
                 }
             }
             .addOnFailureListener {
                 if (!isTerminalState) {
-                    isTerminalState = true
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.VERIFICATION_FAILED,
-                            title = "Unable to verify adult access",
-                            statusMessage = "Face detection error. Please try again or use Guardian PIN fallback.",
-                            allowFallback = true
+                    emitTerminalDecision(
+                        VerificationDecisionInput(
+                            facePresent = false,
+                            livenessResult = PadLivenessResult.ERROR,
+                            verificationDurationMs = elapsedDuration(now),
+                            cameraOrModelError = "Face detection error. Please retry or use Guardian PIN fallback."
                         )
                     )
                 }
@@ -183,216 +213,223 @@ class UnifiedVerificationAnalyzer(
     private fun processDetectedFaces(
         faces: List<Face>,
         imageWidth: Int,
-        imageHeight: Int,
-        timestampMs: Long,
+        nowMs: Long,
         uprightBitmap: Bitmap?
     ) {
-        if (faces.size == 1 && firstFaceDetectedElapsedMs == 0L) {
-            firstFaceDetectedElapsedMs = SystemClock.elapsedRealtime()
-        }
-
-        val obs = buildObservation(faces, imageWidth, imageHeight, timestampMs)
-
-        if (!livenessPassed) {
-            val livenessEval = livenessAssessor.evaluateFrame(obs)
-            when (livenessEval.status) {
-                LivenessStatus.PASSED -> {
-                    livenessPassed = true
-                    livenessPassedElapsedMs = SystemClock.elapsedRealtime()
-                }
-                LivenessStatus.FAILED_TIMEOUT -> {
-                    isTerminalState = true
-                    logPerfSummary("LIVENESS_TIMEOUT")
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.VERIFICATION_FAILED,
-                            title = "Unable to verify adult access",
-                            statusMessage = livenessEval.message,
-                            allowFallback = true
-                        )
-                    )
-                    return
-                }
-                LivenessStatus.NO_FACE, LivenessStatus.MULTIPLE_FACES -> {
-                    ageClassifier.reset()
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.LIVE_PERSON_CHECK,
-                            title = "Application Access Restricted",
-                            statusMessage = livenessEval.message,
-                            progressFraction = livenessEval.progressFraction * 0.65f
-                        )
-                    )
-                    return
-                }
-                LivenessStatus.FACE_TOO_SMALL, LivenessStatus.EYES_UNAVAILABLE, LivenessStatus.STATIC_INPUT_SUSPECTED -> {
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.LIVE_PERSON_CHECK,
-                            title = "Application Access Restricted",
-                            statusMessage = livenessEval.message,
-                            progressFraction = livenessEval.progressFraction * 0.65f
-                        )
-                    )
-                    return
-                }
-                LivenessStatus.IN_PROGRESS -> {
-                    // Concurrent pre-collection on clear single-face live frames while passive liveness completes
-                    if (uprightBitmap != null && faces.size == 1) {
-                        val predicted = ageEstimator.estimateAge(uprightBitmap, faces.first().boundingBox)
-                        if (predicted != null) {
-                            totalAgeInferMs += ageEstimator.lastInferenceMs
-                            ageInferCount++
-                            ageClassifier.addSampleAndEvaluate(predicted)
-                        }
-                    }
-                    listener.onVerificationProgress(
-                        VerificationProgress(
-                            accessState = AccessControlState.LIVE_PERSON_CHECK,
-                            title = "Application Access Restricted",
-                            statusMessage = "Checking adult presence...",
-                            progressFraction = (livenessEval.progressFraction * 0.72f).coerceIn(0.15f, 0.78f)
-                        )
-                    )
-                    return
-                }
-            }
-        }
-
-        // Reach here ONLY when livenessPassed == true
-        if (faces.size != 1) {
-            livenessPassed = false
-            livenessAssessor.reset()
+        if (faces.isEmpty()) {
+            lastKnownFacePresent = false
+            padAggregator.reset()
             ageClassifier.reset()
+            lastPadEval = null
+            lastAgeAssessment = null
             listener.onVerificationProgress(
                 VerificationProgress(
                     accessState = AccessControlState.LIVE_PERSON_CHECK,
                     title = "Application Access Restricted",
-                    statusMessage = if (faces.isEmpty()) {
-                        "Checking adult presence..."
-                    } else {
-                        "Multiple faces detected. Ensure only one person is present."
-                    },
-                    progressFraction = 0.1f
+                    statusMessage = "Position your face cleanly in front of the camera...",
+                    progressFraction = 0.10f
+                )
+            )
+            return
+        }
+
+        if (faces.size > 1) {
+            lastKnownFacePresent = false
+            padAggregator.reset()
+            ageClassifier.reset()
+            lastPadEval = null
+            lastAgeAssessment = null
+            listener.onVerificationProgress(
+                VerificationProgress(
+                    accessState = AccessControlState.LIVE_PERSON_CHECK,
+                    title = "Application Access Restricted",
+                    statusMessage = "Multiple faces detected. Ensure only one person is present.",
+                    progressFraction = 0.10f
                 )
             )
             return
         }
 
         val face = faces.first()
-        val predictedAge = if (uprightBitmap != null) {
-            ageEstimator.estimateAge(uprightBitmap, face.boundingBox)?.also {
-                totalAgeInferMs += ageEstimator.lastInferenceMs
-                ageInferCount++
-            }
-        } else {
-            null
+        lastKnownFacePresent = true
+        if (firstFaceDetectedElapsedMs == 0L) {
+            firstFaceDetectedElapsedMs = SystemClock.elapsedRealtime()
         }
 
-        val assessment = ageClassifier.addSampleAndEvaluate(predictedAge)
-        when (assessment.outcome) {
-            AgeBandOutcome.COLLECTING -> {
-                listener.onVerificationProgress(
-                    VerificationProgress(
-                        accessState = AccessControlState.AGE_BAND_ASSESSMENT,
-                        title = "Application Access Restricted",
-                        statusMessage = "Checking adult presence...",
-                        progressFraction = 0.78f + (assessment.sampleCount / AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES.toFloat()) * 0.18f
-                    )
+        val safeW = imageWidth.coerceAtLeast(1).toFloat()
+        val widthRatio = face.boundingBox.width() / safeW
+        if (widthRatio < MIN_FACE_WIDTH_RATIO) {
+            listener.onVerificationProgress(
+                VerificationProgress(
+                    accessState = AccessControlState.LIVE_PERSON_CHECK,
+                    title = "Application Access Restricted",
+                    statusMessage = "Move slightly closer so your face fills the frame.",
+                    progressFraction = 0.18f
                 )
-            }
-            AgeBandOutcome.ADULT -> {
-                isTerminalState = true
-                logPerfSummary("ADULT_VERIFIED")
-                listener.onVerificationProgress(
-                    VerificationProgress(
-                        accessState = AccessControlState.ADULT_VERIFIED,
-                        title = "Adult Verification Successful",
-                        statusMessage = "Access granted.",
-                        progressFraction = 1f
-                    )
-                )
-            }
-            AgeBandOutcome.CHILD -> {
-                isTerminalState = true
-                logPerfSummary("CHILD_DETECTED")
-                listener.onVerificationProgress(
-                    VerificationProgress(
-                        accessState = AccessControlState.CHILD_DETECTED,
-                        title = "Access Restricted",
-                        statusMessage = "A child cannot access this protected application.",
-                        progressFraction = 0f,
-                        allowFallback = false
-                    )
-                )
-            }
-            AgeBandOutcome.UNCERTAIN -> {
-                isTerminalState = true
-                logPerfSummary("AGE_UNCERTAIN")
-                listener.onVerificationProgress(
-                    VerificationProgress(
-                        accessState = AccessControlState.VERIFICATION_FAILED,
-                        title = "Unable to verify adult access",
-                        statusMessage = "Unable to verify adult access. Please try again or use Guardian PIN fallback.",
-                        progressFraction = 0f,
-                        allowFallback = true
-                    )
-                )
-            }
+            )
+            return
         }
-    }
 
-    private fun logPerfSummary(outcome: String) {
-        val now = SystemClock.elapsedRealtime()
-        val totalMs = if (verificationStartedElapsedMs > 0L) (now - verificationStartedElapsedMs) else 0L
-        val firstFaceMs = if (firstFaceDetectedElapsedMs > 0L) (firstFaceDetectedElapsedMs - verificationStartedElapsedMs) else -1L
-        val livenessMs = if (livenessPassedElapsedMs > 0L) (livenessPassedElapsedMs - verificationStartedElapsedMs) else -1L
-        val avgFaceMs = if (faceDetectCount > 0) totalFaceDetectMs / faceDetectCount else 0L
-        val avgAgeMs = if (ageInferCount > 0) totalAgeInferMs / ageInferCount else 0L
-        Log.d(
-            TAG,
-            "outcome=$outcome totalMs=$totalMs firstFaceMs=$firstFaceMs livenessMs=$livenessMs " +
-                "avgFaceMs=$avgFaceMs avgAgeInferMs=$avgAgeMs modelInitMs=${TfliteAgeEstimator.lastModelInitMs}"
+        val leftEye = face.leftEyeOpenProbability ?: -1f
+        val rightEye = face.rightEyeOpenProbability ?: -1f
+        if (abs(face.headEulerAngleY) > MAX_HEAD_YAW_DEG ||
+            abs(face.headEulerAngleZ) > MAX_HEAD_ROLL_DEG ||
+            leftEye < MIN_EYE_OPEN_PROB ||
+            rightEye < MIN_EYE_OPEN_PROB
+        ) {
+            listener.onVerificationProgress(
+                VerificationProgress(
+                    accessState = AccessControlState.LIVE_PERSON_CHECK,
+                    title = "Application Access Restricted",
+                    statusMessage = "Look straight ahead with eyes clearly visible.",
+                    progressFraction = 0.22f
+                )
+            )
+            return
+        }
+
+        if (uprightBitmap == null) return
+
+        // 1. Run dual-scale MiniFASNet Presentation Attack Detection
+        val padInference = padDetector.detectSpoof(uprightBitmap, face.boundingBox)
+        if (padInference != null) {
+            totalPadInferMs += padInference.inferenceMs
+            padInferCount++
+        }
+        val padEval = padAggregator.addSampleAndEvaluate(padInference?.liveScore, nowMs)
+        lastPadEval = padEval
+
+        // Immediate spoof termination regardless of apparent age
+        if (padEval.isTerminal && padEval.status == PadLivenessResult.SPOOF_PRINT_OR_REPLAY) {
+            emitTerminalDecision(
+                VerificationDecisionInput(
+                    facePresent = true,
+                    faceQualitySuitable = true,
+                    ageBand = lastAgeAssessment?.ageBand ?: AgeBandCategory.UNCERTAIN,
+                    ageConfidence = lastAgeAssessment?.confidence ?: 0f,
+                    predictedMedianAgeYears = lastAgeAssessment?.medianEstimatedAge,
+                    livenessResult = PadLivenessResult.SPOOF_PRINT_OR_REPLAY,
+                    livenessConfidence = padEval.confidence,
+                    verificationDurationMs = elapsedDuration(nowMs)
+                )
+            )
+            return
+        }
+
+        // 2. Run FP32 UTKFace tight-crop Age-Band estimation concurrently
+        val predictedAge = ageEstimator.estimateAge(uprightBitmap, face.boundingBox)?.also {
+            totalAgeInferMs += ageEstimator.lastInferenceMs
+            ageInferCount++
+        }
+        val ageAssessment = ageClassifier.addSampleAndEvaluate(predictedAge)
+        lastAgeAssessment = ageAssessment
+
+        // Terminal decision when PAD is resolved AND AgeBandClassifier has a non-collecting verdict
+        if (padEval.isTerminal && ageAssessment.outcome != AgeBandOutcome.COLLECTING) {
+            emitTerminalDecision(
+                VerificationDecisionInput(
+                    facePresent = true,
+                    faceQualitySuitable = true,
+                    ageBand = ageAssessment.ageBand,
+                    ageConfidence = ageAssessment.confidence,
+                    predictedMedianAgeYears = ageAssessment.medianEstimatedAge,
+                    livenessResult = padEval.status,
+                    livenessConfidence = padEval.confidence,
+                    verificationDurationMs = elapsedDuration(nowMs)
+                )
+            )
+            return
+        }
+
+        val combinedFraction = (
+            padEval.progressFraction * 0.45f +
+                (ageAssessment.sampleCount / AgeBandClassifier.DEFAULT_REQUIRED_SAMPLES.toFloat()) * 0.45f +
+                0.08f
+            ).coerceIn(0.12f, 0.96f)
+
+        listener.onVerificationProgress(
+            VerificationProgress(
+                accessState = if (padEval.isTerminal) AccessControlState.AGE_BAND_ASSESSMENT else AccessControlState.LIVE_PERSON_CHECK,
+                title = "Application Access Restricted",
+                statusMessage = "Checking authorized adult presence...",
+                challengeInstruction = "Verifying live presence & age band...",
+                progressFraction = combinedFraction
+            )
         )
     }
 
-    private fun buildObservation(
-        faces: List<Face>,
-        imageWidth: Int,
-        imageHeight: Int,
-        timestampMs: Long
-    ): LivenessFrameObservation {
-        if (faces.isEmpty() || faces.size > 1) {
-            return LivenessFrameObservation(
-                timestampMs = timestampMs,
-                faceCount = faces.size,
-                faceWidthRatio = 0f,
-                leftEyeOpenProb = -1f,
-                rightEyeOpenProb = -1f,
-                headEulerAngleY = 0f,
-                headEulerAngleZ = 0f,
-                noseXNormalized = 0f,
-                noseYNormalized = 0f
+    private fun emitTerminalDecision(input: VerificationDecisionInput) {
+        val decisionStartMs = SystemClock.elapsedRealtime()
+        val result = VerificationDecisionEngine.evaluate(input)
+        val decisionMs = (SystemClock.elapsedRealtime() - decisionStartMs).coerceAtLeast(0L)
+        isTerminalState = true
+        logPerfSummary(result, decisionMs)
+
+        val progress = when (result.finalDecision) {
+            FinalAccessDecision.ALLOW -> VerificationProgress(
+                accessState = AccessControlState.ADULT_VERIFIED,
+                title = "Verification Successful",
+                statusMessage = "Access granted.",
+                progressFraction = 1f,
+                allowFallback = false,
+                verificationResult = result
+            )
+            FinalAccessDecision.DENY_CHILD -> VerificationProgress(
+                accessState = AccessControlState.CHILD_DETECTED,
+                title = "Access Restricted",
+                statusMessage = "A child cannot access this protected application.",
+                progressFraction = 0f,
+                allowFallback = false,
+                verificationResult = result
+            )
+            FinalAccessDecision.DENY_SPOOF -> VerificationProgress(
+                accessState = AccessControlState.VERIFICATION_FAILED,
+                title = "Access Denied",
+                statusMessage = "A live person was not detected (photo or screen replay suspected).",
+                progressFraction = 0f,
+                allowFallback = false,
+                verificationResult = result
+            )
+            FinalAccessDecision.DENY_NO_FACE -> VerificationProgress(
+                accessState = AccessControlState.VERIFICATION_FAILED,
+                title = "Unable to verify adult access",
+                statusMessage = "No single clear face detected. Position face clearly or use Guardian PIN fallback.",
+                progressFraction = 0f,
+                allowFallback = true,
+                verificationResult = result
+            )
+            FinalAccessDecision.REQUIRE_FALLBACK_PIN,
+            FinalAccessDecision.FAIL_SAFE_DENY -> VerificationProgress(
+                accessState = AccessControlState.VERIFICATION_FAILED,
+                title = "Unable to verify adult access",
+                statusMessage = "Unable to confirm authorized 15+ presence. Retry or use Guardian PIN fallback.",
+                progressFraction = 0f,
+                allowFallback = true,
+                verificationResult = result
             )
         }
+        listener.onVerificationProgress(progress)
+    }
 
-        val face = faces.first()
-        val safeW = imageWidth.coerceAtLeast(1).toFloat()
-        val safeH = imageHeight.coerceAtLeast(1).toFloat()
-        val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
-        val noseX = (nose?.x ?: face.boundingBox.exactCenterX()) / safeW
-        val noseY = (nose?.y ?: face.boundingBox.exactCenterY()) / safeH
+    private fun elapsedDuration(nowMs: Long): Long {
+        return if (verificationStartedElapsedMs > 0L) (nowMs - verificationStartedElapsedMs).coerceAtLeast(0L) else 0L
+    }
 
-        return LivenessFrameObservation(
-            timestampMs = timestampMs,
-            faceCount = 1,
-            faceWidthRatio = face.boundingBox.width() / safeW,
-            leftEyeOpenProb = face.leftEyeOpenProbability ?: -1f,
-            rightEyeOpenProb = face.rightEyeOpenProbability ?: -1f,
-            headEulerAngleY = face.headEulerAngleY,
-            headEulerAngleZ = face.headEulerAngleZ,
-            noseXNormalized = noseX,
-            noseYNormalized = noseY
+    private fun logPerfSummary(result: VerificationResult, decisionMs: Long) {
+        val firstFaceMs = if (firstFaceDetectedElapsedMs > 0L && verificationStartedElapsedMs > 0L) {
+            (firstFaceDetectedElapsedMs - verificationStartedElapsedMs).coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        val avgFaceMs = if (faceDetectCount > 0) totalFaceDetectMs / faceDetectCount else 0L
+        val avgPadMs = if (padInferCount > 0) totalPadInferMs / padInferCount else 0L
+        val avgAgeMs = if (ageInferCount > 0) totalAgeInferMs / ageInferCount else 0L
+        Log.d(
+            TAG,
+            "decision=${result.finalDecision} ageBand=${result.ageBand} liveness=${result.livenessResult} " +
+                "durationMs=${result.verificationDurationMs} firstFaceMs=$firstFaceMs " +
+                "avgFaceMs=$avgFaceMs avgPadMs=$avgPadMs avgAgeMs=$avgAgeMs decisionMs=$decisionMs " +
+                "ageInitMs=${TfliteAgeEstimator.lastModelInitMs} padInitMs=${TflitePadDetector.lastPadInitMs}"
         )
     }
 

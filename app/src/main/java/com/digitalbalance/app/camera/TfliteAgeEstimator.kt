@@ -13,10 +13,14 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 
 /**
- * On-device TensorFlow Lite age estimation wrapper for `model_age_q.tflite` (MIT License).
+ * On-device TensorFlow Lite age estimation wrapper for `model_age_nonq.tflite` (MIT License).
  *
  * Input: [1, 200, 200, 3] RGB floats normalized to [0f, 1f].
  * Output: [1, 1] scalar normalized to (0, 1], scaled by 116f -> estimated age in years.
+ *
+ * Crop contract:
+ * - Tight UTKFace-aligned crop matching upstream `Age-Gender_Estimation_TF-Android`
+ *   (no +20% margin expansion that previously shrunk pediatric faces out of distribution).
  *
  * Privacy guarantee:
  * - All cropped bitmaps live strictly in volatile RAM during single-frame inference and are
@@ -26,7 +30,7 @@ class TfliteAgeEstimator(context: Context) {
 
     companion object {
         private const val TAG = "VERIFICATION_PERF"
-        private const val MODEL_ASSET_NAME = "model_age_q.tflite"
+        private const val MODEL_ASSET_NAME = "model_age_nonq.tflite"
         private const val INPUT_SIZE = 200
         private const val OUTPUT_SCALE_YEARS = 116f
 
@@ -93,19 +97,17 @@ class TfliteAgeEstimator(context: Context) {
     }
 
     /**
-     * Estimates apparent age from a cropped face region within [uprightBitmap].
+     * Estimates apparent age from a tightly cropped face region within [uprightBitmap].
      * Does NOT retain references to [uprightBitmap].
      */
     fun estimateAge(uprightBitmap: Bitmap, faceBoundingBox: Rect): Float? {
         val activeInterpreter = getOrCreateInterpreter(appContext) ?: return null
 
-        // Add 20% context margin around ML Kit bounding box, matching UTKFace alignment proportions
-        val padX = (faceBoundingBox.width() * 0.20f).toInt()
-        val padY = (faceBoundingBox.height() * 0.20f).toInt()
-        val left = (faceBoundingBox.left - padX).coerceIn(0, uprightBitmap.width - 1)
-        val top = (faceBoundingBox.top - padY).coerceIn(0, uprightBitmap.height - 1)
-        val right = (faceBoundingBox.right + padX).coerceIn(left + 1, uprightBitmap.width)
-        val bottom = (faceBoundingBox.bottom + padY).coerceIn(top + 1, uprightBitmap.height)
+        // Tight UTKFace-aligned bounding box (matching upstream reference preprocessing)
+        val left = faceBoundingBox.left.coerceIn(0, uprightBitmap.width - 1)
+        val top = faceBoundingBox.top.coerceIn(0, uprightBitmap.height - 1)
+        val right = faceBoundingBox.right.coerceIn(left + 1, uprightBitmap.width)
+        val bottom = faceBoundingBox.bottom.coerceIn(top + 1, uprightBitmap.height)
 
         val cropWidth = right - left
         val cropHeight = bottom - top

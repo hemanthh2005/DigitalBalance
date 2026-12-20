@@ -1,32 +1,49 @@
-On-Device Age Estimation Model Attribution & License
+# On-Device Model Attribution & Verification Model Cards
 
-Model File: model_age_q.tflite
-Source Repository: https://github.com/shubham0204/Age-Gender_Estimation_TF-Android
-Dataset Used for Training: UTKFace (20,000+ face images with age annotations)
-Architecture: Quantized CNN (200x200 RGB normalized [0,1] input -> normalized age output * 116)
+## 1. Age-Band Estimation Model (`model_age_nonq.tflite`)
+- Model File: `model_age_nonq.tflite` (4,275,500 bytes, TFLite FlatBuffer `TFL3`)
+- Replaces prior quantized `model_age_q.tflite` (2,144,480 bytes) for higher floating-point precision.
+- Source Repository: https://github.com/shubham0204/Age-Gender_Estimation_TF-Android
+- Upstream Asset URL: https://raw.githubusercontent.com/shubham0204/Age-Gender_Estimation_TF-Android/master/app/src/main/assets/model_age_nonq.tflite
+- Training Dataset: UTKFace (aligned & tightly cropped faces; 14k train / 6k test split)
+- License: MIT License
 
-License: MIT License
-Copyright (c) 2021 Shubham Panchal
+### Technical Specification
+- Architecture: Custom CNN (Conv2D + BatchNormalization + LeakyReLU + Dense regression head)
+- Input Tensor: `float32[1, 200, 200, 3]` RGB normalized to `[0.0f, 1.0f]` (`pixel / 255.0f`)
+- Crop Alignment: Tight UTKFace-aligned face crop with 5px top margin and 0px extra horizontal padding (matching upstream reference preprocessing)
+- Output Tensor: `float32[1, 1]` scalar multiplied by `116.0f` for continuous predicted years `[0, 116]`
+- Reported Upstream Evaluation: MAE = 2.425 years on UTKFace 6,000-image test split
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+### Known Limitations & Safety Calibration
+- UTKFace is skewed heavily toward adult ages (20–40) with sparser representation for young children (`0–14`) and varying skin-tone/lighting conditions.
+- Because `2.425` MAE is a whole-dataset mean, individual pediatric predictions can drift upward (especially under loose cropping or off-angle pose).
+- Therefore DigitalBalance does NOT use raw `> 14` or `> 18` cutoffs. `AgeBandClassifier` enforces conservative calibration prioritizing minimal Child False Acceptance Rate:
+  - Median `< 17.5` (or repeated low dips `< 16.5`) -> `CHILD_0_TO_14` -> strict `DENY_CHILD`
+  - `[17.5, 24.5)` or noisy variance -> `UNCERTAIN` -> Guardian PIN fallback (`REQUIRE_FALLBACK_PIN`), never auto-allows
+  - Median `>= 24.5`, minimum frame `>= 20.5`, tight variance (`stdDev <= 5.5`), plus valid frontal face quality -> `PERMITTED_AGE_BAND_15_PLUS` (requires live PAD pass before `ALLOW`)
+- Age-band estimation does NOT prove legal adulthood or identity.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+---
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+## 2. Presentation Attack Detection / Anti-Spoofing Models
+- Model Files:
+  - `spoof_model_scale_2_7.tflite` (5,979,004 bytes, TFLite FlatBuffer `TFL3`)
+  - `spoof_model_scale_4_0.tflite` (6,433,552 bytes, TFLite FlatBuffer `TFL3`)
+- Upstream Origin: MiniVision Silent-Face-Anti-Spoofing (`MiniFASNetV2` / `MiniFASNetV1SE`)
+  - https://github.com/minivision-ai/Silent-Face-Anti-Spoofing
+- Android TFLite Conversion Source: `shubham0204/OnDevice-Face-Recognition-Android`
+  - https://raw.githubusercontent.com/shubham0204/OnDevice-Face-Recognition-Android/main/app/src/main/assets/spoof_model_scale_2_7.tflite
+  - https://raw.githubusercontent.com/shubham0204/OnDevice-Face-Recognition-Android/main/app/src/main/assets/spoof_model_scale_4_0.tflite
+- License: Apache License 2.0
 
-Usage & Limitations Notice in DigitalBalance:
-- Executed strictly on-device in volatile RAM only; zero images or embeddings are saved or transmitted.
-- Used only for conservative adult/child age-band estimation with an explicit uncertain safety margin (15–22 years).
-- Facial age estimation is inherently probabilistic and affected by lighting, angle, occlusion, and demographics; it is NOT presented as legal identity or legal age verification.
+### Technical Specification
+- Input Tensors: `float32[1, 80, 80, 3]` in **BGR** channel order with values in `[0.0f, 255.0f]` (unnormalized `CastOp(FLOAT32)`)
+- Multi-Scale Crops: Centered square-expanded face crops at scale `2.7f` and `4.0f` capturing facial texture plus surrounding edges/bezel/paper boundaries
+- Output Tensors: `float32[1, 3]` logits -> `softmax` probabilities `[spoof_0, live_1, spoof_2]` fused by averaging both scales
+- Reported Upstream Reference: ~84M FLOPs (`MiniFASNet`), designed for real-time mobile CPU inference (~20–35 ms class on modern mobile SoCs)
+
+### Known Limitations
+- RGB-only passive PAD can still be challenged by severe backlighting, extreme motion blur, very low-resolution front cameras, or ultra-high-resolution close-up OLED replays.
+- To mitigate single-frame variance, `PadAggregator` evaluates multiple live frames and fails closed if any frame exhibits clear spoof probability (`>= 0.55f`) or insufficient live confidence (`< 0.72f`).
+- No facial frames, crops, or biometric embeddings are saved to disk or transmitted over the network.

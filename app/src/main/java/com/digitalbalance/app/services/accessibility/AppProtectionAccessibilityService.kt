@@ -172,6 +172,7 @@ class AppProtectionAccessibilityService : AccessibilityService() {
         collectorJob = serviceScope.launch {
             cachedLaunchersFast = queryLauncherPackages()
             com.digitalbalance.app.camera.TfliteAgeEstimator.warmUp(applicationContext)
+            com.digitalbalance.app.camera.TflitePadDetector.warmUp(applicationContext)
 
             launch {
                 childSafetyRepository.getSettings().collect { settings ->
